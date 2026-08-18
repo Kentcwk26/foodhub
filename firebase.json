@@ -1,0 +1,35 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "foodhub-da782",
+          "appId": "1:1076464379392:android:c863e6f1a739008d279ae5",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "foodhub-da782",
+          "configurations": {
+            "android": "1:1076464379392:android:c863e6f1a739008d279ae5",
+            "web": "1:1076464379392:web:ff97e4242951f910279ae5"
+          }
+        },
+        "lib/firebase_options_ai.dart": {
+          "projectId": "theais-bf95d",
+          "configurations": {
+            "android": "1:304940498248:android:fd7a1cc6c5432d32fb477d",
+            "web": "1:304940498248:web:a6b50f1dd7ead497fb477d"
+          }
+        }
+      }
+    }
+  }
+}

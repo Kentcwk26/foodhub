@@ -1,0 +1,216 @@
+rules_version = '2';
+
+// FoodHub compatibility rules.
+//
+// IMPORTANT SECURITY NOTE:
+// The current staff login is a client-side 4-digit PIN lookup stored in
+// Firestore. It does not establish a trusted Firebase Authentication identity.
+// Therefore, to keep the current staff application working, staff operations
+// below are permitted when request.auth == null. This is suitable only for
+// development/demo use and is NOT a production authentication boundary.
+//
+// A hardened custom-claims ruleset is included as firestore.production.rules.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function legacyStaffClient() {
+      return request.auth == null;
+    }
+
+    function activeQrSession(token) {
+      return token is string
+        && exists(/databases/$(database)/documents/qrSessions/$(token))
+        && get(/databases/$(database)/documents/qrSessions/$(token)).data.active == true;
+    }
+
+    function ownsOrder(orderId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/orders/$(orderId))
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid;
+    }
+
+    function ownsOrderAfterWrite(orderId) {
+      return signedIn()
+        && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid;
+    }
+
+    function customerReviewOpen(orderId) {
+      return ownsOrder(orderId)
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.status == 'reviewing'
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.createdAt is timestamp
+        && request.time < get(/databases/$(database)/documents/orders/$(orderId)).data.createdAt + duration.value(5, 'm');
+    }
+
+    // Public menu/category data used by QR customers. Staff writes remain
+    // legacy-compatible until staff authentication is migrated.
+    match /menuCategories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if legacyStaffClient();
+    }
+
+    match /menuItems/{itemId} {
+      allow read: if legacyStaffClient() || resource.data.available == true;
+      allow create, update, delete: if legacyStaffClient();
+    }
+
+    // QR token is intentionally the capability used to enter a table session.
+    // Customers can fetch an active token directly, but cannot enumerate all
+    // sessions or mutate them.
+    match /qrSessions/{token} {
+      allow get: if legacyStaffClient() || resource.data.active == true;
+      allow list: if legacyStaffClient();
+      allow create, update, delete: if legacyStaffClient();
+    }
+
+    match /orders/{orderId} {
+      allow read: if legacyStaffClient()
+        || (signedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if legacyStaffClient()
+        || (
+          signedIn()
+          && request.resource.data.keys().hasOnly([
+            'source',
+            'status',
+            'tableId',
+            'tableNumber',
+            'qrToken',
+            'customerUid',
+            'createdAt'
+          ])
+          && request.resource.data.source == 'customer'
+          && request.resource.data.status == 'reviewing'
+          && request.resource.data.customerUid == request.auth.uid
+          && request.resource.data.tableId is string
+          && request.resource.data.tableNumber is int
+          && activeQrSession(request.resource.data.qrToken)
+          && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableId == request.resource.data.tableId
+          && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableNumber == request.resource.data.tableNumber
+        );
+
+      allow update: if legacyStaffClient()
+        || (
+          signedIn()
+          && resource.data.customerUid == request.auth.uid
+          && resource.data.status == 'reviewing'
+          && resource.data.createdAt is timestamp
+          && request.time < resource.data.createdAt + duration.value(5, 'm')
+          && (
+            (
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['status', 'confirmedAt'])
+              && request.resource.data.status == 'confirmed'
+            )
+            ||
+            (
+              request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['status', 'voidedAt', 'voidReason'])
+              && request.resource.data.status == 'voided'
+              && request.resource.data.voidReason == 'customer_cancelled_during_review'
+            )
+          )
+        );
+
+      allow delete: if legacyStaffClient();
+
+      match /items/{itemId} {
+        allow read: if legacyStaffClient() || ownsOrder(orderId);
+
+        allow create: if legacyStaffClient()
+          || (
+            ownsOrderAfterWrite(orderId)
+            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'reviewing'
+            && request.resource.data.keys().hasOnly([
+              'menuItemId',
+              'name',
+              'unitPriceCents',
+              'quantity',
+              'notes',
+              'modifiers',
+              'served',
+              'servedAt'
+            ])
+            && request.resource.data.menuItemId is string
+            && request.resource.data.name is string
+            && request.resource.data.unitPriceCents is int
+            && request.resource.data.unitPriceCents >= 0
+            && request.resource.data.quantity is int
+            && request.resource.data.quantity >= 1
+            && request.resource.data.quantity <= 20
+            && request.resource.data.notes is string
+            && request.resource.data.modifiers is list
+            && request.resource.data.served == false
+            && request.resource.data.servedAt == null
+          );
+
+        allow update: if legacyStaffClient()
+          || (
+            customerReviewOpen(orderId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['quantity', 'notes'])
+            && request.resource.data.quantity is int
+            && request.resource.data.quantity >= 1
+            && request.resource.data.quantity <= 20
+            && request.resource.data.notes is string
+          );
+
+        allow delete: if legacyStaffClient();
+      }
+    }
+
+    // Staff/POS operational data. These rules intentionally preserve the
+    // existing unauthenticated PIN-based staff client behavior for now.
+    match /tables/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /cashDrawerSessions/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /cashDrawerAdjustments/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /transactions/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /reservations/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /inventoryItems/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /inventoryMovements/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /customers/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /payrollRecords/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /staff/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /settings/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    // Deny anything not explicitly matched above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
