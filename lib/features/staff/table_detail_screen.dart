@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:foodhub/core/constants/app_constants.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -15,16 +18,15 @@ String? _customerQrLink(String? token) {
     return null;
   }
 
+  final customerRoute = '${AppConstants.customerRoutePrefix}/$token';
+
   if (kIsWeb) {
     final base = Uri.base;
 
     if (base.scheme == 'http' || base.scheme == 'https') {
-      return Uri(
-        scheme: base.scheme,
-        host: base.host,
-        port: base.hasPort ? base.port : null,
-        path: '${AppConstants.customerRoutePrefix}/$token',
-      ).toString();
+      return base
+          .replace(path: '/', query: null, fragment: customerRoute)
+          .toString();
     }
   }
 
@@ -42,7 +44,9 @@ String? _customerQrLink(String? token) {
     return null;
   }
 
-  return base.resolve('${AppConstants.customerRoutePrefix}/$token').toString();
+  return base
+      .replace(path: '/', query: null, fragment: customerRoute)
+      .toString();
 }
 
 class TableDetailScreen extends ConsumerWidget {
@@ -55,7 +59,10 @@ class TableDetailScreen extends ConsumerWidget {
     final ordersAsync = ref.watch(tableOrdersProvider(tableId));
     final staff = ref.watch(staffSessionProvider);
     final menuAsync = ref.watch(availableMenuItemsProvider);
+    final categories =
+        ref.watch(menuCategoriesProvider).value ?? const <MenuCategory>[];
     final settingsAsync = ref.watch(settingsProvider);
+    final reservationsAsync = ref.watch(reservationsProvider);
 
     return tableAsync.when(
       loading: () =>
@@ -68,14 +75,43 @@ class TableDetailScreen extends ConsumerWidget {
         if (table == null)
           return const Scaffold(body: Center(child: Text('Table not found.')));
         final orders = ordersAsync.value ?? const <FoodOrder>[];
-        final hasBlockingOrders = orders.any(
+        // Table details are an operational view. Historical paid/voided orders
+        // stay available in Transactions/Reports instead of cluttering the table.
+        final activeOrders = orders
+            .where(
+              (order) =>
+                  order.status != OrderStatus.paid &&
+                  order.status != OrderStatus.voided,
+            )
+            .toList();
+
+        final reservation = _findReservationForTable(
+          table,
+          reservationsAsync.value ?? const <Reservation>[],
+        );
+
+        final displayStatus = activeOrders.isNotEmpty
+            ? (table.status == TableStatus.paymentPending
+                  ? 'Payment pending'
+                  : 'Occupied')
+            : reservation != null
+            ? 'Reserved'
+            : 'Available';
+
+        final displayStatusIcon = activeOrders.isNotEmpty
+            ? Icons.groups_2_outlined
+            : reservation != null
+            ? Icons.event_outlined
+            : Icons.event_seat_outlined;
+
+        final hasBlockingOrders = activeOrders.any(
           (o) => [
             OrderStatus.reviewing,
             OrderStatus.confirmed,
             OrderStatus.ready,
           ].contains(o.status),
         );
-        final hasServedUnpaidOrders = orders.any(
+        final hasServedUnpaidOrders = activeOrders.any(
           (o) => o.status == OrderStatus.served,
         );
         final canSettle =
@@ -85,7 +121,14 @@ class TableDetailScreen extends ConsumerWidget {
             hasServedUnpaidOrders;
 
         return Scaffold(
-          appBar: AppBar(title: Text('Table ${table.number}')),
+          appBar: AppBar(
+            leading: IconButton(
+              tooltip: 'Back to tables',
+              onPressed: () => context.go('/tables'),
+              icon: const Icon(Icons.arrow_back),
+            ),
+            title: Text('Table ${table.number}'),
+          ),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -93,7 +136,7 @@ class TableDetailScreen extends ConsumerWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  StatusChip(prettyEnum(table.status)),
+                  StatusChip(displayStatus, icon: displayStatusIcon),
                   StatusChip(
                     '${table.capacity} seats',
                     icon: Icons.chair_outlined,
@@ -104,6 +147,10 @@ class TableDetailScreen extends ConsumerWidget {
                   ),
                 ],
               ),
+              if (reservation != null) ...[
+                const SizedBox(height: 16),
+                _ReservationDetailsCard(reservation: reservation),
+              ],
               const SizedBox(height: 16),
               _QrSessionCard(table: table, staff: staff),
               const SizedBox(height: 16),
@@ -122,6 +169,7 @@ class TableDetailScreen extends ConsumerWidget {
                             final draft = await showStaffOrderBuilder(
                               context,
                               menu: menuAsync.value!,
+                              categories: categories,
                               title:
                                   'Add dine-in order · Table ${table.number}',
                             );
@@ -151,16 +199,16 @@ class TableDetailScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 8),
               if (ordersAsync.isLoading) const LinearProgressIndicator(),
-              if (orders.isEmpty)
+              if (!ordersAsync.isLoading && activeOrders.isEmpty)
                 const Card(
                   child: Padding(
                     padding: EdgeInsets.all(20),
-                    child: Text('No orders for this table yet.'),
+                    child: Text('No active orders for this table.'),
                   ),
                 ),
-              for (final order in orders) _OrderCard(order: order),
+              for (final order in activeOrders) _OrderCard(order: order),
               const SizedBox(height: 16),
-              _BillPreview(table: table, orders: orders),
+              _BillPreview(table: table, orders: activeOrders),
               const SizedBox(height: 12),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -244,6 +292,197 @@ class TableDetailScreen extends ConsumerWidget {
   }
 }
 
+Reservation? _findReservationForTable(
+  RestaurantTable table,
+  List<Reservation> reservations,
+) {
+  final matches =
+      reservations
+          .where(
+            (reservation) =>
+                reservation.status == ReservationStatus.booked &&
+                (reservation.tableId == table.id ||
+                    reservation.tableNumber == table.number),
+          )
+          .toList()
+        ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
+
+  if (matches.isEmpty) {
+    return null;
+  }
+
+  final now = DateTime.now();
+
+  for (final reservation in matches) {
+    if (!reservation.dateTime.isBefore(now)) {
+      return reservation;
+    }
+  }
+
+  // Keep showing the most recent booking if staff has not yet updated
+  // its lifecycle status. This matches the Tables screen behavior.
+  return matches.last;
+}
+
+class _ReservationDetailsCard extends StatelessWidget {
+  const _ReservationDetailsCard({required this.reservation});
+
+  final Reservation reservation;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dateText = DateFormat(
+      'dd MMM yyyy • h:mm a',
+    ).format(reservation.dateTime);
+    final guestText = reservation.guestCount == 1
+        ? '1 guest'
+        : '${reservation.guestCount} guests';
+
+    return Card(
+      color: Color.alphaBlend(
+        Colors.amber.withValues(alpha: 0.18),
+        scheme.surface,
+      ),
+      surfaceTintColor: Colors.transparent,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.24),
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  child: Icon(
+                    Icons.event_outlined,
+                    color: Colors.amber.shade900,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Reservation',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const StatusChip('Reserved', icon: Icons.bookmark_outline),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 24,
+              runSpacing: 12,
+              children: [
+                _ReservationDetail(
+                  icon: Icons.person_outline,
+                  label: 'Customer',
+                  value: reservation.customerName.trim().isEmpty
+                      ? 'Not provided'
+                      : reservation.customerName.trim(),
+                ),
+                _ReservationDetail(
+                  icon: Icons.groups_outlined,
+                  label: 'Party size',
+                  value: guestText,
+                ),
+                _ReservationDetail(
+                  icon: Icons.calendar_month_outlined,
+                  label: 'Date & time',
+                  value: dateText,
+                ),
+                if (reservation.phone.trim().isNotEmpty)
+                  _ReservationDetail(
+                    icon: Icons.phone_outlined,
+                    label: 'Phone',
+                    value: reservation.phone.trim(),
+                  ),
+              ],
+            ),
+            if (reservation.notes.trim().isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Divider(color: scheme.outlineVariant),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.notes_outlined,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      reservation.notes.trim(),
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ReservationDetail extends StatelessWidget {
+  const _ReservationDetail({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return SizedBox(
+      width: 240,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  value,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _QrSessionCard extends ConsumerWidget {
   const _QrSessionCard({required this.table, required this.staff});
 
@@ -319,28 +558,36 @@ class _QrSessionCard extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Customer link',
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
-
-                          const SizedBox(height: 6),
-
-                          SelectableText(link),
-
-                          const SizedBox(height: 10),
-
-                          Text(
-                            kIsWeb
-                                ? 'Customers can scan this QR code to open '
-                                      'the ordering page.'
-                                : 'This QR code opens the customer-facing '
-                                      'FoodHub web app.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                            'Scan the QR code or copy the customer ordering link.',
+                            style: Theme.of(context).textTheme.bodyMedium,
                           ),
 
                           const SizedBox(height: 14),
 
-                          _CloseQrSessionButton(token: token),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: [
+                              FilledButton.tonalIcon(
+                                onPressed: () async {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: link),
+                                  );
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Customer ordering link copied.',
+                                      ),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.copy_outlined),
+                                label: const Text('Copy link'),
+                              ),
+                              _CloseQrSessionButton(token: token),
+                            ],
+                          ),
                         ],
                       ),
                     ),

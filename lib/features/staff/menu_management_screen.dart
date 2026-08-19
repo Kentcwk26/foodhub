@@ -512,6 +512,7 @@ class _MenuItemCard extends ConsumerWidget {
             .map((c) => c.name)
             .firstOrNull ??
         'Uncategorized';
+
     final scheme = Theme.of(context).colorScheme;
 
     return Card(
@@ -519,10 +520,16 @@ class _MenuItemCard extends ConsumerWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxWidth < 680;
+
           final media = _MenuMedia(item: item, compact: compact);
+
           final details = Padding(
             padding: EdgeInsets.all(compact ? 14 : 16),
             child: Column(
+              // Important when this card is inside a vertical scroll view:
+              // size only to the content rather than attempting to occupy an
+              // unbounded height.
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
@@ -530,6 +537,7 @@ class _MenuItemCard extends ConsumerWidget {
                   children: [
                     Expanded(
                       child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
@@ -538,20 +546,31 @@ class _MenuItemCard extends ConsumerWidget {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            '$category • ${formatMoney(item.priceCents)}',
+                            '$category • '
+                            '${formatMoney(item.priceCents)}',
                             style: TextStyle(color: scheme.onSurfaceVariant),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Switch(
                       value: item.available,
-                      onChanged: (value) => ref
-                          .read(menuRepositoryProvider)
-                          .setAvailability(item.id, value),
+                      onChanged: (value) async {
+                        try {
+                          await ref
+                              .read(menuRepositoryProvider)
+                              .setAvailability(item.id, value);
+                        } catch (e) {
+                          if (context.mounted) {
+                            await showError(context, e);
+                          }
+                        }
+                      },
                     ),
                   ],
                 ),
+
                 if (item.description.isNotEmpty) ...[
                   const SizedBox(height: 5),
                   Text(
@@ -560,6 +579,7 @@ class _MenuItemCard extends ConsumerWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
+
                 if (item.modifiers.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Wrap(
@@ -579,7 +599,9 @@ class _MenuItemCard extends ConsumerWidget {
                     ],
                   ),
                 ],
+
                 const SizedBox(height: 10),
+
                 Row(
                   children: [
                     Container(
@@ -598,7 +620,9 @@ class _MenuItemCard extends ConsumerWidget {
                         style: Theme.of(context).textTheme.labelMedium,
                       ),
                     ),
+
                     const Spacer(),
+
                     if (!compact) ...[
                       TextButton.icon(
                         onPressed: onEdit,
@@ -607,6 +631,7 @@ class _MenuItemCard extends ConsumerWidget {
                       ),
                       const SizedBox(width: 4),
                     ],
+
                     PopupMenuButton<_MenuAction>(
                       tooltip: 'More actions',
                       onSelected: (action) =>
@@ -620,6 +645,7 @@ class _MenuItemCard extends ConsumerWidget {
                               title: Text('Edit item'),
                             ),
                           ),
+
                         const PopupMenuItem(
                           value: _MenuAction.image,
                           child: ListTile(
@@ -627,6 +653,7 @@ class _MenuItemCard extends ConsumerWidget {
                             title: Text('Upload image'),
                           ),
                         ),
+
                         const PopupMenuItem(
                           value: _MenuAction.video,
                           child: ListTile(
@@ -634,6 +661,7 @@ class _MenuItemCard extends ConsumerWidget {
                             title: Text('Upload video'),
                           ),
                         ),
+
                         if (item.imageUrl != null)
                           const PopupMenuItem(
                             value: _MenuAction.removeImage,
@@ -642,6 +670,7 @@ class _MenuItemCard extends ConsumerWidget {
                               title: Text('Remove image'),
                             ),
                           ),
+
                         if (item.videoUrl != null)
                           const PopupMenuItem(
                             value: _MenuAction.removeVideo,
@@ -650,7 +679,9 @@ class _MenuItemCard extends ConsumerWidget {
                               title: Text('Remove video'),
                             ),
                           ),
+
                         const PopupMenuDivider(),
+
                         const PopupMenuItem(
                           value: _MenuAction.delete,
                           child: ListTile(
@@ -667,16 +698,24 @@ class _MenuItemCard extends ConsumerWidget {
             ),
           );
 
+          // Mobile / narrow layout.
           if (compact) {
             return Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [media, details],
             );
           }
+
+          // Desktop layout.
+          //
+          // Do NOT use CrossAxisAlignment.stretch here because this Card is
+          // inside a vertically scrolling parent and therefore receives an
+          // unbounded maximum height.
           return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(width: 168, child: media),
+              SizedBox(width: 168, height: 180, child: media),
               Expanded(child: details),
             ],
           );
@@ -693,28 +732,45 @@ class _MenuItemCard extends ConsumerWidget {
     switch (action) {
       case _MenuAction.edit:
         onEdit();
+        return;
+
       case _MenuAction.image:
         await _upload(context, ref, image: true);
+        return;
+
       case _MenuAction.video:
         await _upload(context, ref, image: false);
+        return;
+
       case _MenuAction.removeImage:
         try {
           await ref.read(menuRepositoryProvider).removeImage(item);
         } catch (e) {
-          if (context.mounted) await showError(context, e);
+          if (context.mounted) {
+            await showError(context, e);
+          }
         }
+        return;
+
       case _MenuAction.removeVideo:
         try {
           await ref.read(menuRepositoryProvider).removeVideo(item);
         } catch (e) {
-          if (context.mounted) await showError(context, e);
+          if (context.mounted) {
+            await showError(context, e);
+          }
         }
+        return;
+
       case _MenuAction.delete:
         try {
           await ref.read(menuRepositoryProvider).deleteItem(item);
         } catch (e) {
-          if (context.mounted) await showError(context, e);
+          if (context.mounted) {
+            await showError(context, e);
+          }
         }
+        return;
     }
   }
 
@@ -727,11 +783,17 @@ class _MenuItemCard extends ConsumerWidget {
       final file = await FilePicker.pickFile(
         type: image ? FileType.image : FileType.video,
       );
-      if (file == null) return;
+
+      if (file == null) {
+        return;
+      }
 
       final bytes = await file.readAsBytes();
+
       final ext = _extensionFromName(file.name);
+
       final mime = image ? _imageMime(ext) : _videoMime(ext);
+
       final uploaded = await ref
           .read(menuRepositoryProvider)
           .uploadMedia(bytes: bytes, fileName: file.name, contentType: mime);
@@ -754,30 +816,40 @@ class _MenuItemCard extends ConsumerWidget {
             ),
           );
     } catch (e) {
-      if (context.mounted) await showError(context, e);
+      if (context.mounted) {
+        await showError(context, e);
+      }
     }
   }
 
   String _extensionFromName(String fileName) {
     final dotIndex = fileName.lastIndexOf('.');
-    if (dotIndex == -1 || dotIndex == fileName.length - 1) return '';
+
+    if (dotIndex == -1 || dotIndex == fileName.length - 1) {
+      return '';
+    }
+
     return fileName.substring(dotIndex + 1).toLowerCase();
   }
 
-  String _imageMime(String ext) => switch (ext) {
-    'jpg' || 'jpeg' => 'image/jpeg',
-    'png' => 'image/png',
-    'gif' => 'image/gif',
-    'webp' => 'image/webp',
-    _ => throw UnsupportedError('Unsupported image format: .$ext'),
-  };
+  String _imageMime(String ext) {
+    return switch (ext) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'png' => 'image/png',
+      'gif' => 'image/gif',
+      'webp' => 'image/webp',
+      _ => throw UnsupportedError('Unsupported image format: .$ext'),
+    };
+  }
 
-  String _videoMime(String ext) => switch (ext) {
-    'mp4' => 'video/mp4',
-    'webm' => 'video/webm',
-    'mov' => 'video/quicktime',
-    _ => throw UnsupportedError('Unsupported video format: .$ext'),
-  };
+  String _videoMime(String ext) {
+    return switch (ext) {
+      'mp4' => 'video/mp4',
+      'webm' => 'video/webm',
+      'mov' => 'video/quicktime',
+      _ => throw UnsupportedError('Unsupported video format: .$ext'),
+    };
+  }
 }
 
 enum _MenuAction { edit, image, video, removeImage, removeVideo, delete }

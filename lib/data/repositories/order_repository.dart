@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../domain/models/models.dart';
@@ -89,20 +90,29 @@ class OrderRepository {
   });
 
   Future<User> ensureAnonymousCustomer() async {
+    if (kIsWeb) {
+      await auth.setPersistence(Persistence.SESSION);
+    }
+
     final current = auth.currentUser;
+
     if (current != null) {
       if (!current.isAnonymous) {
         throw StateError(
           'Customer QR ordering requires an anonymous Firebase session.',
         );
       }
+
       return current;
     }
+
     final credential = await auth.signInAnonymously();
     final user = credential.user;
+
     if (user == null || !user.isAnonymous) {
       throw StateError('Could not establish an anonymous customer session.');
     }
+
     return user;
   }
 
@@ -130,11 +140,13 @@ class OrderRepository {
           );
         }
         final menuDoc = await tx.get(_menu.doc(line.item.id));
-        if (!menuDoc.exists)
+        if (!menuDoc.exists) {
           throw StateError('${line.item.name} no longer exists.');
+        }
         final current = MenuItem.fromDoc(menuDoc);
-        if (!current.available)
+        if (!current.available) {
           throw StateError('${current.name} is currently unavailable.');
+        }
         final currentModifiers = <MenuModifier>[];
         for (final selected in line.modifiers) {
           final matching = current.modifiers
@@ -168,6 +180,13 @@ class OrderRepository {
         'createdAt': FieldValue.serverTimestamp(),
       });
 
+      final tableRef = db.collection('tables').doc(session.tableId);
+
+      tx.update(tableRef, {
+        'status': TableStatus.occupied.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
       for (final entry in validated) {
         final itemRef = orderRef.collection('items').doc();
         tx.set(itemRef, {
@@ -191,18 +210,18 @@ class OrderRepository {
     required List<CartLine> lines,
   }) async {
     if (lines.isEmpty) throw StateError('Select at least one menu item.');
+
+    // Staff-entered dine-in orders do not require a customer QR session.
+    // If a QR session is already active, keep its token on the order so the
+    // order remains associated with the same table session. Otherwise the
+    // manual order is linked directly to the table.
     final token = table.activeQrSessionId;
-    if (token == null || token.isEmpty) {
-      throw StateError(
-        'Start a QR/table session before creating a dine-in order.',
-      );
-    }
-    final session = await qrRepository.requireActiveSession(token);
+
     return _createStaffOrder(
       source: OrderSource.staff,
-      tableId: session.tableId,
-      tableNumber: session.tableNumber,
-      qrToken: token,
+      tableId: table.id,
+      tableNumber: table.number,
+      qrToken: token != null && token.isNotEmpty ? token : null,
       staff: staff,
       lines: lines,
     );
@@ -251,18 +270,21 @@ class OrderRepository {
         );
       }
       final menuDoc = await _menu.doc(line.item.id).get();
-      if (!menuDoc.exists)
+      if (!menuDoc.exists) {
         throw StateError('${line.item.name} no longer exists.');
+      }
       final current = MenuItem.fromDoc(menuDoc);
-      if (!current.available)
+      if (!current.available) {
         throw StateError('${current.name} is unavailable.');
+      }
       final modifiers = <MenuModifier>[];
       for (final chosen in line.modifiers) {
         final matches = current.modifiers
             .where((m) => m.id == chosen.id)
             .toList();
-        if (matches.isEmpty)
+        if (matches.isEmpty) {
           throw StateError('Unsupported modifier on ${current.name}.');
+        }
         modifiers.add(matches.single);
       }
       final unitPrice =
@@ -305,6 +327,13 @@ class OrderRepository {
         'servedAt': null,
       });
     }
+
+    if (source == OrderSource.staff && tableId != null && tableId.isNotEmpty) {
+      batch.update(db.collection('tables').doc(tableId), {
+        'status': TableStatus.occupied.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
     await batch.commit();
     return orderRef.id;
   }
@@ -326,8 +355,9 @@ class OrderRepository {
     await db.runTransaction((tx) async {
       final orderDoc = await tx.get(orderRef);
       final order = _ownedReview(orderDoc, user.uid);
-      if (!order.isReviewOpen())
+      if (!order.isReviewOpen()) {
         throw StateError('The five-minute review window has ended.');
+      }
       final itemDoc = await tx.get(itemRef);
       if (!itemDoc.exists) throw StateError('Order item not found.');
       tx.update(itemRef, {'quantity': quantity, 'notes': notes.trim()});
@@ -340,8 +370,9 @@ class OrderRepository {
     await db.runTransaction((tx) async {
       final doc = await tx.get(ref);
       final order = _ownedReview(doc, user.uid);
-      if (!order.isReviewOpen())
+      if (!order.isReviewOpen()) {
         throw StateError('The five-minute review window has ended.');
+      }
       tx.update(ref, {
         'status': OrderStatus.voided.name,
         'voidedAt': FieldValue.serverTimestamp(),
@@ -356,8 +387,9 @@ class OrderRepository {
     await db.runTransaction((tx) async {
       final doc = await tx.get(ref);
       final order = _ownedReview(doc, user.uid);
-      if (!order.isReviewOpen())
+      if (!order.isReviewOpen()) {
         throw StateError('The review window has already ended.');
+      }
       tx.update(ref, {
         'status': OrderStatus.confirmed.name,
         'confirmedAt': FieldValue.serverTimestamp(),
@@ -371,12 +403,14 @@ class OrderRepository {
   ) {
     if (!doc.exists) throw StateError('Order not found.');
     final order = FoodOrder.fromDoc(doc);
-    if (order.customerUid != uid)
+    if (order.customerUid != uid) {
       throw StateError(
         'This order does not belong to the current customer session.',
       );
-    if (order.status != OrderStatus.reviewing)
+    }
+    if (order.status != OrderStatus.reviewing) {
       throw StateError('This order is no longer under review.');
+    }
     return order;
   }
 

@@ -466,12 +466,11 @@ class _MenuCard extends ConsumerWidget {
               ],
             ),
           );
-
           if (horizontal) {
             return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SizedBox(width: 116, child: media),
+                SizedBox(width: 116, height: 180, child: media),
                 Expanded(child: content),
               ],
             );

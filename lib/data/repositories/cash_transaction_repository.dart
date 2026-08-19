@@ -45,11 +45,13 @@ class CashTransactionRepository {
     required int openingFloatCents,
     required StaffMember staff,
   }) async {
-    if (openingFloatCents < 0)
+    if (openingFloatCents < 0) {
       throw StateError('Opening float cannot be negative.');
+    }
     final existing = await getOpenDrawer();
-    if (existing != null)
+    if (existing != null) {
       throw StateError('A cash drawer session is already open.');
+    }
     final ref = _drawers.doc();
     await ref.set({
       'openingFloatCents': openingFloatCents,
@@ -67,10 +69,12 @@ class CashTransactionRepository {
     required String reason,
     required StaffMember staff,
   }) async {
-    if (amountCents <= 0)
+    if (amountCents <= 0) {
       throw StateError('Adjustment amount must be greater than zero.');
-    if (reason.trim().isEmpty)
+    }
+    if (reason.trim().isEmpty) {
       throw StateError('A movement reason is required.');
+    }
     final drawer = await getOpenDrawer();
     if (drawer == null) throw StateError('Open the Cash Drawer first.');
     await _adjustments.add({
@@ -110,8 +114,9 @@ class CashTransactionRepository {
     required int countedCashCents,
     required StaffMember staff,
   }) async {
-    if (countedCashCents < 0)
+    if (countedCashCents < 0) {
       throw StateError('Counted cash cannot be negative.');
+    }
     final drawer = await getOpenDrawer();
     if (drawer == null) throw StateError('There is no open cash drawer.');
     final expected = await expectedCashCents(drawer);
@@ -151,8 +156,9 @@ class CashTransactionRepository {
     final eligible = orders
         .where((o) => o.status == OrderStatus.served)
         .toList();
-    if (eligible.isEmpty)
+    if (eligible.isEmpty) {
       throw StateError('There are no served unpaid orders to settle.');
+    }
     return _completePayment(
       orders: eligible,
       table: table,
@@ -221,8 +227,9 @@ class CashTransactionRepository {
     int? changeCents;
     if (paymentMethod == PaymentMethod.cash && billing.grandTotalCents > 0) {
       drawer = await getOpenDrawer();
-      if (drawer == null)
+      if (drawer == null) {
         throw StateError('Open the Cash Drawer before accepting cash.');
+      }
       if (cashReceivedCents == null ||
           cashReceivedCents < billing.grandTotalCents) {
         throw StateError('Cash received is less than the amount due.');

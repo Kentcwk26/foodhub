@@ -10,6 +10,6 @@ abstract final class AppConstants {
 
   static const customerWebBaseUrl = String.fromEnvironment(
     'CUSTOMER_WEB_BASE_URL',
-    defaultValue: '',
+    defaultValue: 'https://foodhub-da782.web.app',
   );
 }

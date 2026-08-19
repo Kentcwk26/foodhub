@@ -60,7 +60,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
       if (!mounted) return;
       ref.read(staffSessionProvider.notifier).login(staff);
-
     } catch (e) {
       if (!mounted) return;
 

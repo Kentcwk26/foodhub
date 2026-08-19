@@ -45,10 +45,6 @@ abstract final class AppTheme {
         foregroundColor: scheme.onSurface,
         surfaceTintColor: Colors.transparent,
         centerTitle: false,
-        titleTextStyle: base.textTheme.titleLarge?.copyWith(
-          color: scheme.onSurface,
-          fontWeight: FontWeight.w700,
-        ),
       ),
       cardTheme: CardThemeData(
         margin: EdgeInsets.zero,

@@ -73,9 +73,6 @@ class TableQrRepository {
       });
       tx.update(tableRef, {
         'activeQrSessionId': token,
-        'status': current.status == TableStatus.available
-            ? TableStatus.occupied.name
-            : current.status.name,
         'updatedAt': FieldValue.serverTimestamp(),
       });
       return token;

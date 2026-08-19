@@ -2,9 +2,42 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/layout/adaptive_layout.dart';
 import '../../domain/models/models.dart';
 import '../../providers/providers.dart';
 import 'staff_helpers.dart';
+
+Future<void> showReservationForTable(
+  BuildContext context,
+  WidgetRef ref, {
+  required List<RestaurantTable> tables,
+  required RestaurantTable table,
+}) async {
+  final result = await showDialog<Reservation>(
+    context: context,
+    builder: (_) => _ReservationDialog(
+      existing: null,
+      tables: tables,
+      initialTableId: table.id,
+    ),
+  );
+
+  if (result == null || !context.mounted) return;
+
+  try {
+    await ref.read(operationsRepositoryProvider).saveReservation(result);
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Table ${table.number} reserved.')),
+      );
+    }
+  } catch (e) {
+    if (context.mounted) {
+      await showError(context, e);
+    }
+  }
+}
 
 class ReservationsScreen extends ConsumerWidget {
   const ReservationsScreen({super.key});
@@ -39,25 +72,53 @@ class ReservationsScreen extends ConsumerWidget {
               )
               .toList();
           return ListView(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.zero,
             children: [
-              Text('Active', style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 8),
-              if (active.isEmpty) const Text('No active reservations.'),
-              for (final r in active)
-                _ReservationCard(
-                  r,
-                  onEdit: () => _editReservation(context, ref, tables, r),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  context.isCompact ? 16 : 24,
+                  8,
+                  context.isCompact ? 16 : 24,
+                  0,
                 ),
-              const SizedBox(height: 20),
-              Text('History', style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 8),
-              if (history.isEmpty) const Text('No reservation history yet.'),
-              for (final r in history)
-                _ReservationCard(
-                  r,
-                  onEdit: () => _editReservation(context, ref, tables, r),
+                child: Text(
+                  'Active',
+                  style: Theme.of(context).textTheme.headlineSmall,
                 ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  context.isCompact ? 16 : 24,
+                  8,
+                  context.isCompact ? 16 : 24,
+                  0,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (active.isEmpty) const Text('No active reservations.'),
+                    for (final r in active)
+                      _ReservationCard(
+                        r,
+                        onEdit: () => _editReservation(context, ref, tables, r),
+                      ),
+                    const SizedBox(height: 20),
+                    Text(
+                      'History',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    if (history.isEmpty)
+                      const Text('No reservation history yet.'),
+                    for (final r in history)
+                      _ReservationCard(
+                        r,
+                        onEdit: () => _editReservation(context, ref, tables, r),
+                      ),
+                    const SizedBox(height: 96),
+                  ],
+                ),
+              ),
             ],
           );
         },
@@ -148,9 +209,15 @@ class _ReservationCard extends ConsumerWidget {
 }
 
 class _ReservationDialog extends StatefulWidget {
-  const _ReservationDialog({required this.existing, required this.tables});
+  const _ReservationDialog({
+    required this.existing,
+    required this.tables,
+    this.initialTableId,
+  });
+
   final Reservation? existing;
   final List<RestaurantTable> tables;
+  final String? initialTableId;
 
   @override
   State<_ReservationDialog> createState() => _ReservationDialogState();
@@ -175,7 +242,7 @@ class _ReservationDialogState extends State<_ReservationDialog> {
     notes = TextEditingController(text: r?.notes ?? '');
     dateTime = r?.dateTime ?? DateTime.now().add(const Duration(hours: 2));
     status = r?.status ?? ReservationStatus.booked;
-    tableId = r?.tableId;
+    tableId = r?.tableId ?? widget.initialTableId;
   }
 
   @override

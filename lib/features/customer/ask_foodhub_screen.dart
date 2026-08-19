@@ -171,14 +171,11 @@ class _AskFoodHubScreenState extends ConsumerState<AskFoodHubScreen> {
         setState(() => messages.add((user: false, text: answer)));
       }
     } catch (e) {
-      if (mounted) {
-        setState(
-          () => messages.add((
-            user: false,
-            text: 'Ask FoodHub is unavailable: $e',
-          )),
-        );
-      }
+      if (!mounted) return;
+
+      setState(() {
+        messages.add((user: false, text: _friendlyAiError(e)));
+      });
     } finally {
       if (mounted) {
         setState(() => sending = false);
@@ -196,6 +193,23 @@ class _AskFoodHubScreenState extends ConsumerState<AskFoodHubScreen> {
         curve: Curves.easeOut,
       );
     });
+  }
+
+  String _friendlyAiError(Object error) {
+    final message = error.toString();
+
+    if (message.contains('Ask FoodHub is temporarily busy')) {
+      return 'Ask FoodHub is receiving a lot of requests right now. '
+          'Please try again in a moment.';
+    }
+
+    if (message.contains('Ask FoodHub has reached its current usage limit')) {
+      return 'Ask FoodHub is temporarily unavailable because its '
+          'usage limit has been reached. Please try again later.';
+    }
+
+    return 'Sorry, Ask FoodHub could not answer that right now. '
+        'Please try again.';
   }
 }
 

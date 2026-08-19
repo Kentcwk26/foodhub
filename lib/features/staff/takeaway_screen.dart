@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/adaptive_layout.dart';
 import '../../core/utils/money.dart';
 import '../../domain/models/models.dart';
 import '../../providers/providers.dart';
@@ -14,6 +15,8 @@ class TakeawayScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final orders = ref.watch(takeawayOrdersProvider);
     final menu = ref.watch(availableMenuItemsProvider).value;
+    final categories =
+        ref.watch(menuCategoriesProvider).value ?? const <MenuCategory>[];
     final staff = ref.watch(staffSessionProvider);
     final settings = ref.watch(settingsProvider).value;
     return Scaffold(
@@ -25,6 +28,7 @@ class TakeawayScreen extends ConsumerWidget {
                 final draft = await showStaffOrderBuilder(
                   context,
                   menu: menu,
+                  categories: categories,
                   askCustomerName: true,
                   title: 'New takeaway order',
                 );
@@ -47,17 +51,34 @@ class TakeawayScreen extends ConsumerWidget {
       body: orders.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text('$e')),
-        data: (items) => items.isEmpty
-            ? const Center(child: Text('No takeaway orders.'))
-            : ListView.builder(
-                padding: const EdgeInsets.all(16),
-                itemCount: items.length,
-                itemBuilder: (_, i) => _TakeawayCard(
-                  order: items[i],
-                  staff: staff,
-                  settings: settings,
-                ),
+        data: (items) => ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                context.isCompact ? 16 : 24,
+                8,
+                context.isCompact ? 16 : 24,
+                96,
               ),
+              child: items.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 48),
+                      child: Center(child: Text('No takeaway orders.')),
+                    )
+                  : Column(
+                      children: [
+                        for (final order in items)
+                          _TakeawayCard(
+                            order: order,
+                            staff: staff,
+                            settings: settings,
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -20,21 +20,9 @@ class StaffShell extends ConsumerStatefulWidget {
           group: 'Service',
         ),
         (
-          path: '/reservations',
-          label: 'Reservations',
-          icon: Icons.event_outlined,
-          group: 'Service',
-        ),
-        (
           path: '/kitchen',
           label: 'Kitchen',
           icon: Icons.soup_kitchen_outlined,
-          group: 'Service',
-        ),
-        (
-          path: '/takeaway',
-          label: 'Takeaway',
-          icon: Icons.takeout_dining_outlined,
           group: 'Service',
         ),
         (
@@ -105,6 +93,7 @@ class _StaffShellState extends ConsumerState<StaffShell> {
     final staff = ref.watch(staffSessionProvider);
     final path = GoRouterState.of(context).uri.path;
     final selected = _selectedDestination(path);
+    final isTableDetail = path.startsWith('/tables/');
     final baseTheme = Theme.of(context);
 
     // The routed staff pages already own their AppBars. The ShellRoute owns the
@@ -112,7 +101,9 @@ class _StaffShellState extends ConsumerState<StaffShell> {
     // A local title spacing keeps page titles clear of the overlaid button
     // without changing customer-facing screens.
     final staffTheme = baseTheme.copyWith(
-      appBarTheme: baseTheme.appBarTheme.copyWith(titleSpacing: 64),
+      appBarTheme: baseTheme.appBarTheme.copyWith(
+        titleSpacing: isTableDetail ? 8 : 64,
+      ),
     );
 
     return Scaffold(
@@ -130,13 +121,14 @@ class _StaffShellState extends ConsumerState<StaffShell> {
           Positioned.fill(
             child: Theme(data: staffTheme, child: widget.child),
           ),
-          Positioned(
-            top: MediaQuery.paddingOf(context).top + 4,
-            left: 6,
-            child: _ShellDrawerButton(
-              onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+          if (!isTableDetail)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 4,
+              left: 6,
+              child: _ShellDrawerButton(
+                onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -144,7 +136,13 @@ class _StaffShellState extends ConsumerState<StaffShell> {
 
   ({String path, String label, IconData icon, String group})
   _selectedDestination(String path) {
-    if (path.startsWith('/tables/')) return StaffShell.destinations.first;
+    if (path.startsWith('/tables/') ||
+        path == '/reservations' ||
+        path.startsWith('/reservations/') ||
+        path == '/takeaway' ||
+        path.startsWith('/takeaway/')) {
+      return StaffShell.destinations.first;
+    }
     return StaffShell.destinations.firstWhere(
       (item) => path == item.path || path.startsWith('${item.path}/'),
       orElse: () => StaffShell.destinations.first,
@@ -298,42 +296,6 @@ class _StaffDrawer extends StatelessWidget {
                         ),
                       ),
                   ],
-                ],
-              ),
-            ),
-            const Divider(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
-              child: Column(
-                children: [
-                  if (staffName != null)
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                      leading: CircleAvatar(
-                        backgroundColor: scheme.secondaryContainer,
-                        foregroundColor: scheme.onSecondaryContainer,
-                        child: Text(
-                          staffName!.isEmpty
-                              ? '?'
-                              : staffName!.substring(0, 1).toUpperCase(),
-                        ),
-                      ),
-                      title: Text(
-                        staffName!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: staffRole == null ? null : Text(staffRole!),
-                    ),
-                  const SizedBox(height: 4),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: onLogout,
-                      icon: const Icon(Icons.logout),
-                      label: const Text('Log out'),
-                    ),
-                  ),
                 ],
               ),
             ),
