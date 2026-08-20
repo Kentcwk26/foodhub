@@ -116,22 +116,42 @@ class OrderRepository {
     return user;
   }
 
-  Future<String> submitCustomerOrder({
+  Future<List<String>> submitCustomerOrder({
     required String qrToken,
     required List<CartLine> lines,
   }) async {
     if (lines.isEmpty) throw StateError('The cart is empty.');
+
     final session = await qrRepository.requireActiveSession(qrToken);
     final user = await ensureAnonymousCustomer();
-    final orderRef = _orders.doc();
+
+    final hasDineIn = lines.any((line) => !line.takeaway);
+    final hasTakeaway = lines.any((line) => line.takeaway);
+    final dineInOrderRef = hasDineIn ? _orders.doc() : null;
+    final takeawayOrderRef = hasTakeaway ? _orders.doc() : null;
+    final takeawayNumber = hasTakeaway
+        ? DateTime.now().millisecondsSinceEpoch.remainder(100000)
+        : null;
 
     await db.runTransaction((tx) async {
+      // All reads must happen before writes in a Firestore transaction.
       final sessionDoc = await tx.get(db.collection('qrSessions').doc(qrToken));
       if (!sessionDoc.exists ||
           !(sessionDoc.data()?['active'] as bool? ?? false)) {
         throw StateError('This QR session is no longer active.');
       }
-      final validated = <({MenuItem item, CartLine line, int unitPrice})>[];
+
+      final validated =
+          <
+            ({
+              MenuItem item,
+              CartLine line,
+              int unitPrice,
+              List<MenuModifier> modifiers,
+              List<MenuOption> options,
+            })
+          >[];
+
       for (final line in lines) {
         if (line.quantity < 1 ||
             line.quantity > AppConstants.maxCustomerQuantity) {
@@ -139,18 +159,25 @@ class OrderRepository {
             'Quantity must be between 1 and ${AppConstants.maxCustomerQuantity}.',
           );
         }
+
         final menuDoc = await tx.get(_menu.doc(line.item.id));
         if (!menuDoc.exists) {
           throw StateError('${line.item.name} no longer exists.');
         }
+
         final current = MenuItem.fromDoc(menuDoc);
         if (!current.available) {
           throw StateError('${current.name} is currently unavailable.');
         }
+
+        if (line.modifiers.length > 1) {
+          throw StateError('Choose only one modifier for ${current.name}.');
+        }
+
         final currentModifiers = <MenuModifier>[];
         for (final selected in line.modifiers) {
           final matching = current.modifiers
-              .where((m) => m.id == selected.id)
+              .where((modifier) => modifier.id == selected.id)
               .toList();
           if (matching.isEmpty) {
             throw StateError(
@@ -159,49 +186,101 @@ class OrderRepository {
           }
           currentModifiers.add(matching.single);
         }
+
+        final currentOptions = <MenuOption>[];
+        for (final selected in line.options) {
+          final matching = current.options
+              .where((option) => option.id == selected.id)
+              .toList();
+          if (matching.isEmpty) {
+            throw StateError(
+              'A selected option for ${current.name} is no longer supported.',
+            );
+          }
+          currentOptions.add(matching.single);
+        }
+
         final modifierDelta = currentModifiers.fold<int>(
           0,
-          (sum, m) => sum + m.priceDeltaCents,
+          (sum, modifier) => sum + modifier.priceDeltaCents,
         );
+        final optionDelta = currentOptions.fold<int>(
+          0,
+          (sum, option) => sum + option.priceDeltaCents,
+        );
+
         validated.add((
           item: current,
           line: line,
-          unitPrice: current.priceCents + modifierDelta,
+          unitPrice: current.priceCents + modifierDelta + optionDelta,
+          modifiers: currentModifiers,
+          options: currentOptions,
         ));
       }
 
-      tx.set(orderRef, {
-        'source': OrderSource.customer.name,
-        'status': OrderStatus.reviewing.name,
-        'tableId': session.tableId,
-        'tableNumber': session.tableNumber,
-        'qrToken': qrToken,
-        'customerUid': user.uid,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      if (dineInOrderRef != null) {
+        tx.set(dineInOrderRef, {
+          'source': OrderSource.customer.name,
+          'status': OrderStatus.reviewing.name,
+          'tableId': session.tableId,
+          'tableNumber': session.tableNumber,
+          'qrToken': qrToken,
+          'customerUid': user.uid,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
 
-      final tableRef = db.collection('tables').doc(session.tableId);
+        for (final entry in validated.where((entry) => !entry.line.takeaway)) {
+          tx.set(dineInOrderRef.collection('items').doc(), {
+            'menuItemId': entry.item.id,
+            'name': entry.item.name,
+            'unitPriceCents': entry.unitPrice,
+            'quantity': entry.line.quantity,
+            'notes': entry.line.notes.trim(),
+            'modifiers': entry.modifiers.map((m) => m.toMap()).toList(),
+            'options': entry.options.map((o) => o.toMap()).toList(),
+            'served': false,
+            'servedAt': null,
+          });
+        }
 
-      tx.update(tableRef, {
-        'status': TableStatus.occupied.name,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-
-      for (final entry in validated) {
-        final itemRef = orderRef.collection('items').doc();
-        tx.set(itemRef, {
-          'menuItemId': entry.item.id,
-          'name': entry.item.name,
-          'unitPriceCents': entry.unitPrice,
-          'quantity': entry.line.quantity,
-          'notes': entry.line.notes.trim(),
-          'modifiers': entry.line.modifiers.map((m) => m.toMap()).toList(),
-          'served': false,
-          'servedAt': null,
+        tx.update(db.collection('tables').doc(session.tableId), {
+          'status': TableStatus.occupied.name,
+          'updatedAt': FieldValue.serverTimestamp(),
         });
       }
+
+      if (takeawayOrderRef != null) {
+        tx.set(takeawayOrderRef, {
+          'source': OrderSource.takeaway.name,
+          'status': OrderStatus.reviewing.name,
+          'originTableId': session.tableId,
+          'originTableNumber': session.tableNumber,
+          'takeawayNumber': takeawayNumber,
+          'qrToken': qrToken,
+          'customerUid': user.uid,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        for (final entry in validated.where((entry) => entry.line.takeaway)) {
+          tx.set(takeawayOrderRef.collection('items').doc(), {
+            'menuItemId': entry.item.id,
+            'name': entry.item.name,
+            'unitPriceCents': entry.unitPrice,
+            'quantity': entry.line.quantity,
+            'notes': entry.line.notes.trim(),
+            'modifiers': entry.modifiers.map((m) => m.toMap()).toList(),
+            'options': entry.options.map((o) => o.toMap()).toList(),
+            'served': false,
+            'servedAt': null,
+          });
+        }
+      }
     });
-    return orderRef.id;
+
+    return [
+      if (dineInOrderRef != null) dineInOrderRef.id,
+      if (takeawayOrderRef != null) takeawayOrderRef.id,
+    ];
   }
 
   Future<String> createStaffDineInOrder({
@@ -210,11 +289,10 @@ class OrderRepository {
     required List<CartLine> lines,
   }) async {
     if (lines.isEmpty) throw StateError('Select at least one menu item.');
+    if (!table.serviceEnabled) {
+      throw StateError('This table is currently unavailable.');
+    }
 
-    // Staff-entered dine-in orders do not require a customer QR session.
-    // If a QR session is already active, keep its token on the order so the
-    // order remains associated with the same table session. Otherwise the
-    // manual order is linked directly to the table.
     final token = table.activeQrSessionId;
 
     return _createStaffOrder(
@@ -231,12 +309,16 @@ class OrderRepository {
     required StaffMember staff,
     required List<CartLine> lines,
     String customerName = '',
+    String? originTableId,
+    int? originTableNumber,
   }) async {
     final orderId = await _createStaffOrder(
       source: OrderSource.takeaway,
       staff: staff,
       lines: lines,
       customerName: customerName,
+      originTableId: originTableId,
+      originTableNumber: originTableNumber,
     );
     return orderId;
   }
@@ -247,6 +329,8 @@ class OrderRepository {
     required List<CartLine> lines,
     String? tableId,
     int? tableNumber,
+    String? originTableId,
+    int? originTableNumber,
     String? qrToken,
     String customerName = '',
   }) async {
@@ -259,6 +343,7 @@ class OrderRepository {
             CartLine line,
             int unitPrice,
             List<MenuModifier> modifiers,
+            List<MenuOption> options,
           })
         >[];
 
@@ -277,6 +362,10 @@ class OrderRepository {
       if (!current.available) {
         throw StateError('${current.name} is unavailable.');
       }
+      if (line.modifiers.length > 1) {
+        throw StateError('Choose only one modifier for ${current.name}.');
+      }
+
       final modifiers = <MenuModifier>[];
       for (final chosen in line.modifiers) {
         final matches = current.modifiers
@@ -287,14 +376,29 @@ class OrderRepository {
         }
         modifiers.add(matches.single);
       }
+
+      final options = <MenuOption>[];
+      for (final chosen in line.options) {
+        final matches = current.options
+            .where((o) => o.id == chosen.id)
+            .toList();
+        if (matches.isEmpty) {
+          throw StateError('Unsupported option on ${current.name}.');
+        }
+        options.add(matches.single);
+      }
+
       final unitPrice =
           current.priceCents +
-          modifiers.fold<int>(0, (sum, m) => sum + m.priceDeltaCents);
+          modifiers.fold<int>(0, (sum, m) => sum + m.priceDeltaCents) +
+          options.fold<int>(0, (sum, o) => sum + o.priceDeltaCents);
+
       validated.add((
         item: current,
         line: line,
         unitPrice: unitPrice,
         modifiers: modifiers,
+        options: options,
       ));
     }
 
@@ -307,6 +411,8 @@ class OrderRepository {
       'status': OrderStatus.confirmed.name,
       'tableId': tableId,
       'tableNumber': tableNumber,
+      'originTableId': ?originTableId,
+      'originTableNumber': ?originTableNumber,
       'qrToken': qrToken,
       'customerName': customerName.trim().isEmpty ? null : customerName.trim(),
       'staffId': staff.id,
@@ -323,6 +429,7 @@ class OrderRepository {
         'quantity': entry.line.quantity,
         'notes': entry.line.notes.trim(),
         'modifiers': entry.modifiers.map((m) => m.toMap()).toList(),
+        'options': entry.options.map((o) => o.toMap()).toList(),
         'served': false,
         'servedAt': null,
       });
@@ -360,7 +467,16 @@ class OrderRepository {
       }
       final itemDoc = await tx.get(itemRef);
       if (!itemDoc.exists) throw StateError('Order item not found.');
-      tx.update(itemRef, {'quantity': quantity, 'notes': notes.trim()});
+
+      final data = itemDoc.data() ?? const <String, dynamic>{};
+      final nextNotes = notes.trim();
+      final currentQuantity = (data['quantity'] as num?)?.round() ?? 0;
+      final currentNotes = (data['notes'] as String? ?? '').trim();
+      if (currentQuantity == quantity && currentNotes == nextNotes) {
+        return;
+      }
+
+      tx.update(itemRef, {'quantity': quantity, 'notes': nextNotes});
     });
   }
 

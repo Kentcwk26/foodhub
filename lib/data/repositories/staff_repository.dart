@@ -63,18 +63,52 @@ class StaffRepository {
   }
 
   Future<void> save(StaffMember staff) async {
-    if (!RegExp(r'^\d{4}$').hasMatch(staff.pin)) {
+    final name = staff.name.trim();
+    final pin = staff.pin.trim();
+
+    if (name.isEmpty) {
+      throw StateError('Staff name is required.');
+    }
+    if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
       throw StateError('PIN must contain exactly four digits.');
     }
-    final duplicate = await _staff.where('pin', isEqualTo: staff.pin).get();
+    if (staff.hourlyRateCents < 0) {
+      throw StateError('Hourly rate cannot be negative.');
+    }
+
+    final isNew = staff.id.isEmpty;
+    final ref = isNew ? _staff.doc() : _staff.doc(staff.id);
+
+    if (!isNew) {
+      final currentDoc = await ref.get();
+      if (currentDoc.exists) {
+        final current = StaffMember.fromDoc(currentDoc);
+        final unchanged =
+            current.name.trim() == name &&
+            current.pin == pin &&
+            current.role == staff.role &&
+            current.active == staff.active &&
+            current.hourlyRateCents == staff.hourlyRateCents;
+        if (unchanged) {
+          return;
+        }
+      }
+    }
+
+    final duplicate = await _staff.where('pin', isEqualTo: pin).get();
     final conflict = duplicate.docs.any((d) => d.id != staff.id);
-    if (conflict)
+    if (conflict) {
       throw StateError('That PIN is already assigned to another staff member.');
-    final ref = staff.id.isEmpty ? _staff.doc() : _staff.doc(staff.id);
+    }
+
     await ref.set({
-      ...staff.toMap(),
+      'name': name,
+      'pin': pin,
+      'role': staff.role.name,
+      'active': staff.active,
+      'hourlyRateCents': staff.hourlyRateCents,
       'updatedAt': FieldValue.serverTimestamp(),
-      if (staff.id.isEmpty) 'createdAt': FieldValue.serverTimestamp(),
+      if (isNew) 'createdAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }
 

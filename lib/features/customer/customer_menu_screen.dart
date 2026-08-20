@@ -150,15 +150,23 @@ class _CustomerMenuScreenState extends ConsumerState<CustomerMenuScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _CustomerMenuHero(tableNumber: qr.tableNumber),
-                          const SizedBox(height: 18),
                           TextField(
                             controller: search,
                             onChanged: (_) => setState(() {}),
-                            decoration: const InputDecoration(
-                              prefixIcon: Icon(Icons.search),
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(Icons.search),
                               hintText: 'Search dishes, drinks or descriptions',
                               labelText: 'Search menu',
+                              suffixIcon: search.text.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      tooltip: 'Clear search',
+                                      onPressed: () {
+                                        search.clear();
+                                        setState(() {});
+                                      },
+                                      icon: const Icon(Icons.clear),
+                                    ),
                             ),
                           ),
                           const SizedBox(height: 12),
@@ -168,27 +176,6 @@ class _CustomerMenuScreenState extends ConsumerState<CustomerMenuScreen> {
                             onSelected: (id) => setState(() => categoryId = id),
                           ),
                           const SizedBox(height: 18),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  categoryId == null
-                                      ? 'Available now'
-                                      : categories
-                                                .where(
-                                                  (c) => c.id == categoryId,
-                                                )
-                                                .map((c) => c.name)
-                                                .firstOrNull ??
-                                            'Available now',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.headlineSmall,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
                           menuAsync.when(
                             loading: () => const Padding(
                               padding: EdgeInsets.symmetric(vertical: 48),
@@ -209,7 +196,8 @@ class _CustomerMenuScreenState extends ConsumerState<CustomerMenuScreen> {
                                             m.name.toLowerCase().contains(q) ||
                                             m.description
                                                 .toLowerCase()
-                                                .contains(q)),
+                                                .contains(q) ||
+                                            m.code.toLowerCase().contains(q)),
                                   )
                                   .toList();
 
@@ -221,13 +209,36 @@ class _CustomerMenuScreenState extends ConsumerState<CustomerMenuScreen> {
                                 );
                               }
 
-                              return ResponsiveGrid(
-                                minItemWidth: context.isCompact ? 320 : 278,
-                                spacing: 12,
-                                runSpacing: 12,
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  for (final item in filtered)
-                                    _MenuCard(item: item),
+                                  LayoutBuilder(
+                                    builder: (context, gridConstraints) {
+                                      final columns =
+                                          gridConstraints.maxWidth >= 1000
+                                          ? 3
+                                          : gridConstraints.maxWidth >= 640
+                                          ? 2
+                                          : 1;
+                                      const spacing = 12.0;
+                                      final cardWidth =
+                                          (gridConstraints.maxWidth -
+                                              ((columns - 1) * spacing)) /
+                                          columns;
+
+                                      return Wrap(
+                                        spacing: spacing,
+                                        runSpacing: spacing,
+                                        children: [
+                                          for (final item in filtered)
+                                            SizedBox(
+                                              width: cardWidth,
+                                              child: _MenuCard(item: item),
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
                                 ],
                               );
                             },
@@ -241,7 +252,7 @@ class _CustomerMenuScreenState extends ConsumerState<CustomerMenuScreen> {
               ),
               if (desktop)
                 SizedBox(
-                  width: 330,
+                  width: 360,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: Theme.of(context).colorScheme.surface,
@@ -263,67 +274,6 @@ class _CustomerMenuScreenState extends ConsumerState<CustomerMenuScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-class _CustomerMenuHero extends StatelessWidget {
-  const _CustomerMenuHero({required this.tableNumber});
-  final int tableNumber;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: EdgeInsets.all(context.isCompact ? 18 : 24),
-      decoration: BoxDecoration(
-        color: scheme.primaryContainer,
-        borderRadius: BorderRadius.circular(22),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Order from your table',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: scheme.onPrimaryContainer,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Browse the live menu, customize your items and send them directly to the kitchen.',
-                  style: TextStyle(
-                    color: scheme.onPrimaryContainer,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (!context.isCompact) ...[
-            const SizedBox(width: 24),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              decoration: BoxDecoration(
-                color: scheme.surface.withValues(alpha: 0.76),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                children: [
-                  Text('TABLE', style: Theme.of(context).textTheme.labelMedium),
-                  Text(
-                    '$tableNumber',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }
@@ -374,113 +324,175 @@ class _MenuCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final current = ref.watch(cartProvider)[item.id];
+    final cart = ref.watch(cartProvider);
+    final itemEntries = cart.entries
+        .where((entry) => entry.value.item.id == item.id)
+        .toList();
+    final totalInCart = itemEntries.fold<int>(
+      0,
+      (sum, entry) => sum + entry.value.quantity,
+    );
+    final configurable = item.modifiers.isNotEmpty || item.options.isNotEmpty;
+    final plainKey = cartLineKey(item);
+    final current = configurable ? null : cart[plainKey];
     final scheme = Theme.of(context).colorScheme;
 
     return Card(
       clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final horizontal = constraints.maxWidth < 500;
-          final media = _ItemImage(item: item, horizontal: horizontal);
-          final content = Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
+          final imageWidth = (constraints.maxWidth * 0.36)
+              .clamp(112.0, 170.0)
+              .toDouble();
+
+          return SizedBox(
+            height: 190,
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(item.name, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  item.description,
-                  maxLines: horizontal ? 2 : 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    height: 1.35,
-                  ),
+                SizedBox(
+                  width: imageWidth,
+                  child: _ItemImage(item: item),
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        formatMoney(item.priceCents),
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(color: scheme.primary),
-                      ),
-                    ),
-                    if (item.videoUrl != null)
-                      IconButton(
-                        tooltip: 'Watch video',
-                        onPressed: () => showDialog<void>(
-                          context: context,
-                          builder: (_) => _VideoDialog(
-                            url: item.videoUrl!,
-                            title: item.name,
-                          ),
-                        ),
-                        icon: const Icon(Icons.play_circle_outline),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (current == null)
-                  FilledButton.icon(
-                    onPressed: () => _add(context, ref),
-                    icon: const Icon(Icons.add_shopping_cart, size: 19),
-                    label: const Text('Add'),
-                  )
-                else
-                  Container(
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        IconButton(
-                          tooltip: 'Decrease quantity',
-                          onPressed: () => ref
-                              .read(cartProvider.notifier)
-                              .setQuantity(item.id, current.quantity - 1),
-                          icon: const Icon(Icons.remove),
+                        Text(
+                          item.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
                         ),
-                        Expanded(
-                          child: Text(
-                            '${current.quantity} in cart',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+                        Text(
+                          item.code,
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                        if (item.description.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            item.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.35,
+                            ),
                           ),
+                        ],
+                        const Spacer(),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                formatMoney(item.priceCents),
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                              ),
+                            ),
+                            if (item.videoUrl != null)
+                              IconButton.filledTonal(
+                                tooltip: 'Watch video',
+                                onPressed: () => showDialog<void>(
+                                  context: context,
+                                  builder: (_) => _VideoDialog(
+                                    url: item.videoUrl!,
+                                    title: item.name,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.play_arrow),
+                              ),
+                          ],
                         ),
-                        IconButton(
-                          tooltip: 'Increase quantity',
-                          onPressed: () => ref
-                              .read(cartProvider.notifier)
-                              .setQuantity(item.id, current.quantity + 1),
-                          icon: const Icon(Icons.add),
-                        ),
+                        const SizedBox(height: 10),
+                        if (totalInCart == 0)
+                          FilledButton.icon(
+                            onPressed: () => _add(context, ref),
+                            icon: const Icon(Icons.add_shopping_cart, size: 19),
+                            label: const Text('Add to Cart'),
+                          )
+                        else if (configurable || current == null)
+                          Container(
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer.withValues(
+                                alpha: 0.55,
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Row(
+                              children: [
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    '$totalInCart in cart',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () => _add(context, ref),
+                                  icon: const Icon(Icons.add, size: 18),
+                                  label: const Text('Add another'),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          Container(
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer.withValues(
+                                alpha: 0.55,
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Row(
+                              children: [
+                                IconButton(
+                                  tooltip: 'Decrease quantity',
+                                  onPressed: () => ref
+                                      .read(cartProvider.notifier)
+                                      .setQuantity(
+                                        plainKey,
+                                        current.quantity - 1,
+                                      ),
+                                  icon: const Icon(Icons.remove),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    '${current.quantity} in cart',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Increase quantity',
+                                  onPressed: () => ref
+                                      .read(cartProvider.notifier)
+                                      .setQuantity(
+                                        plainKey,
+                                        current.quantity + 1,
+                                      ),
+                                  icon: const Icon(Icons.add),
+                                ),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),
+                ),
               ],
             ),
-          );
-          if (horizontal) {
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(width: 116, height: 180, child: media),
-                Expanded(child: content),
-              ],
-            );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(height: 175, child: media),
-              content,
-            ],
           );
         },
       ),
@@ -488,47 +500,52 @@ class _MenuCard extends ConsumerWidget {
   }
 
   Future<void> _add(BuildContext context, WidgetRef ref) async {
-    if (item.modifiers.isEmpty) {
+    if (item.modifiers.isEmpty && item.options.isEmpty) {
       ref.read(cartProvider.notifier).add(item);
       return;
     }
-    final selected = await showDialog<List<MenuModifier>>(
+
+    final selected = await showDialog<_MenuCustomizationResult>(
       context: context,
       builder: (_) => _ModifierDialog(item),
     );
+
     if (selected != null) {
-      ref.read(cartProvider.notifier).add(item, modifiers: selected);
+      ref
+          .read(cartProvider.notifier)
+          .add(item, modifiers: selected.modifiers, options: selected.options);
     }
   }
 }
 
 class _ItemImage extends StatelessWidget {
-  const _ItemImage({required this.item, required this.horizontal});
+  const _ItemImage({required this.item});
   final MenuItem item;
-  final bool horizontal;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (item.imageUrl == null) {
-      return Container(
-        color: scheme.surfaceContainerHighest,
-        alignment: Alignment.center,
-        child: Icon(
-          Icons.restaurant_menu,
-          size: horizontal ? 36 : 46,
-          color: scheme.onSurfaceVariant,
-        ),
-      );
+
+    Widget placeholder({bool broken = false}) => Container(
+      color: scheme.surfaceContainerHighest,
+      alignment: Alignment.center,
+      child: Icon(
+        broken ? Icons.broken_image_outlined : Icons.restaurant_menu,
+        size: 48,
+        color: scheme.onSurfaceVariant,
+      ),
+    );
+
+    if (item.imageUrl == null || item.imageUrl!.trim().isEmpty) {
+      return placeholder();
     }
+
     return Image.network(
       item.imageUrl!,
       fit: BoxFit.cover,
-      errorBuilder: (_, _, _) => Container(
-        color: scheme.surfaceContainerHighest,
-        alignment: Alignment.center,
-        child: const Icon(Icons.broken_image_outlined),
-      ),
+      gaplessPlayback: true,
+      webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+      errorBuilder: (_, _, _) => placeholder(broken: true),
     );
   }
 }
@@ -626,7 +643,33 @@ class _DesktopCartPanel extends StatelessWidget {
                                     line.item.name,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
+                                  if (line.modifiers.isNotEmpty ||
+                                      line.options.isNotEmpty) ...[
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      [
+                                        ...line.modifiers.map(
+                                          (modifier) => modifier.name,
+                                        ),
+                                        ...line.options.map(
+                                          (option) => option.name,
+                                        ),
+                                      ].join(' • '),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 3),
                                   Text(
                                     formatMoney(line.lineTotalCents),
                                     style: Theme.of(
@@ -773,6 +816,51 @@ class _CustomerStateScreen extends StatelessWidget {
   );
 }
 
+String _customerOptionGroupKey(MenuOption option) =>
+    option.group.trim().toLowerCase();
+
+void _applyCustomerOptionSelection(
+  List<MenuOption> options,
+  Set<String> selectedIds,
+  String optionId,
+  bool selected,
+) {
+  MenuOption? option;
+  for (final candidate in options) {
+    if (candidate.id == optionId) {
+      option = candidate;
+      break;
+    }
+  }
+  if (option == null) return;
+
+  if (!selected) {
+    selectedIds.remove(optionId);
+    return;
+  }
+
+  final groupKey = _customerOptionGroupKey(option);
+  if (groupKey.isNotEmpty) {
+    for (final other in options) {
+      if (other.id != optionId && _customerOptionGroupKey(other) == groupKey) {
+        selectedIds.remove(other.id);
+      }
+    }
+  }
+
+  selectedIds.add(optionId);
+}
+
+class _MenuCustomizationResult {
+  const _MenuCustomizationResult({
+    required this.modifiers,
+    required this.options,
+  });
+
+  final List<MenuModifier> modifiers;
+  final List<MenuOption> options;
+}
+
 class _ModifierDialog extends StatefulWidget {
   const _ModifierDialog(this.item);
   final MenuItem item;
@@ -782,30 +870,127 @@ class _ModifierDialog extends StatefulWidget {
 }
 
 class _ModifierDialogState extends State<_ModifierDialog> {
-  final selected = <String>{};
+  String? selectedModifierId;
+  final selectedOptionIds = <String>{};
+
+  List<Widget> _buildGroupedCustomerOptions(BuildContext context) {
+    final grouped = <String, List<MenuOption>>{};
+    final ungrouped = <MenuOption>[];
+
+    for (final option in widget.item.options) {
+      final group = option.group.trim();
+      if (group.isEmpty) {
+        ungrouped.add(option);
+      } else {
+        grouped.putIfAbsent(group, () => <MenuOption>[]).add(option);
+      }
+    }
+
+    String label(MenuOption option) => option.priceDeltaCents == 0
+        ? option.name
+        : '${option.name} (+${formatMoney(option.priceDeltaCents)})';
+
+    return [
+      for (final entry in grouped.entries) ...[
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 6),
+          child: Text(
+            entry.key,
+            style: Theme.of(
+              context,
+            ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in entry.value)
+              ChoiceChip(
+                label: Text(label(option)),
+                selected: selectedOptionIds.contains(option.id),
+                onSelected: (selected) {
+                  setState(() {
+                    _applyCustomerOptionSelection(
+                      widget.item.options,
+                      selectedOptionIds,
+                      option.id,
+                      selected,
+                    );
+                  });
+                },
+              ),
+          ],
+        ),
+      ],
+      if (ungrouped.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in ungrouped)
+              FilterChip(
+                label: Text(label(option)),
+                selected: selectedOptionIds.contains(option.id),
+                onSelected: (selected) {
+                  setState(() {
+                    _applyCustomerOptionSelection(
+                      widget.item.options,
+                      selectedOptionIds,
+                      option.id,
+                      selected,
+                    );
+                  });
+                },
+              ),
+          ],
+        ),
+      ],
+    ];
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text('Customize ${widget.item.name}'),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 460),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: widget.item.modifiers
-            .map(
-              (m) => CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: selected.contains(m.id),
-                title: Text(m.name),
-                subtitle: m.priceDeltaCents == 0
-                    ? null
-                    : Text('+${formatMoney(m.priceDeltaCents)}'),
-                onChanged: (v) => setState(
-                  () => v == true ? selected.add(m.id) : selected.remove(m.id),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.item.modifiers.isNotEmpty) ...[
+              Text('Modifier', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 2),
+              Text('Choose one', style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 6),
+              for (final modifier in widget.item.modifiers)
+                RadioListTile<String>(
+                  contentPadding: EdgeInsets.zero,
+                  value: modifier.id,
+                  groupValue: selectedModifierId,
+                  title: Text(modifier.name),
+                  subtitle: modifier.priceDeltaCents == 0
+                      ? null
+                      : Text('+${formatMoney(modifier.priceDeltaCents)}'),
+                  onChanged: (value) =>
+                      setState(() => selectedModifierId = value),
                 ),
+            ],
+            if (widget.item.options.isNotEmpty) ...[
+              if (widget.item.modifiers.isNotEmpty) const Divider(height: 24),
+              Text('Options', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 2),
+              Text(
+                'Choose one per group; combine different groups',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-            )
-            .toList(),
+              const SizedBox(height: 8),
+              ..._buildGroupedCustomerOptions(context),
+            ],
+          ],
+        ),
       ),
     ),
     actions: [
@@ -816,7 +1001,16 @@ class _ModifierDialogState extends State<_ModifierDialog> {
       FilledButton(
         onPressed: () => Navigator.pop(
           context,
-          widget.item.modifiers.where((m) => selected.contains(m.id)).toList(),
+          _MenuCustomizationResult(
+            modifiers: selectedModifierId == null
+                ? const <MenuModifier>[]
+                : widget.item.modifiers
+                      .where((m) => m.id == selectedModifierId)
+                      .toList(),
+            options: widget.item.options
+                .where((o) => selectedOptionIds.contains(o.id))
+                .toList(),
+          ),
         ),
         child: const Text('Add to Cart'),
       ),
@@ -894,8 +1088,4 @@ class _VideoDialogState extends State<_VideoDialog> {
       ),
     ],
   );
-}
-
-extension _FirstOrNull<T> on Iterable<T> {
-  T? get firstOrNull => isEmpty ? null : first;
 }

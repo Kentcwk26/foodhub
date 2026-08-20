@@ -169,6 +169,23 @@ class _CustomerDialogState extends State<_CustomerDialog> {
     super.dispose();
   }
 
+  bool get _hasInput =>
+      name.text.trim().isNotEmpty ||
+      phone.text.trim().isNotEmpty ||
+      email.text.trim().isNotEmpty ||
+      notes.text.trim().isNotEmpty;
+
+  bool get _hasChanges {
+    final existing = widget.existing;
+    if (existing == null) return _hasInput;
+    return existing.name.trim() != name.text.trim() ||
+        existing.phone.trim() != phone.text.trim() ||
+        existing.email.trim() != email.text.trim() ||
+        existing.notes.trim() != notes.text.trim();
+  }
+
+  bool get _canSave => _hasInput && _hasChanges;
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.existing == null ? 'New customer' : 'Edit customer'),
@@ -180,23 +197,27 @@ class _CustomerDialogState extends State<_CustomerDialog> {
           TextField(
             controller: name,
             decoration: const InputDecoration(labelText: 'Name'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: phone,
             decoration: const InputDecoration(labelText: 'Phone'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: email,
             keyboardType: TextInputType.emailAddress,
             decoration: const InputDecoration(labelText: 'Email'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: notes,
             maxLines: 3,
             decoration: const InputDecoration(labelText: 'Notes'),
+            onChanged: (_) => setState(() {}),
           ),
         ],
       ),
@@ -207,16 +228,18 @@ class _CustomerDialogState extends State<_CustomerDialog> {
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: () => Navigator.pop(
-          context,
-          CustomerRecord(
-            id: widget.existing?.id ?? '',
-            name: name.text.trim(),
-            phone: phone.text.trim(),
-            email: email.text.trim(),
-            notes: notes.text.trim(),
-          ),
-        ),
+        onPressed: _canSave
+            ? () => Navigator.pop(
+                context,
+                CustomerRecord(
+                  id: widget.existing?.id ?? '',
+                  name: name.text.trim(),
+                  phone: phone.text.trim(),
+                  email: email.text.trim(),
+                  notes: notes.text.trim(),
+                ),
+              )
+            : null,
         child: const Text('Save'),
       ),
     ],

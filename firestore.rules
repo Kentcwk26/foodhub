@@ -78,18 +78,43 @@ service cloud.firestore {
             'status',
             'tableId',
             'tableNumber',
+            'originTableId',
+            'originTableNumber',
+            'takeawayNumber',
             'qrToken',
             'customerUid',
             'createdAt'
           ])
-          && request.resource.data.source == 'customer'
           && request.resource.data.status == 'reviewing'
           && request.resource.data.customerUid == request.auth.uid
-          && request.resource.data.tableId is string
-          && request.resource.data.tableNumber is int
           && activeQrSession(request.resource.data.qrToken)
-          && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableId == request.resource.data.tableId
-          && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableNumber == request.resource.data.tableNumber
+          && (
+            (
+              request.resource.data.source == 'customer'
+              && request.resource.data.keys().hasAll([
+                'tableId',
+                'tableNumber'
+              ])
+              && request.resource.data.tableId is string
+              && request.resource.data.tableNumber is int
+              && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableId == request.resource.data.tableId
+              && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableNumber == request.resource.data.tableNumber
+            )
+            ||
+            (
+              request.resource.data.source == 'takeaway'
+              && request.resource.data.keys().hasAll([
+                'originTableId',
+                'originTableNumber',
+                'takeawayNumber'
+              ])
+              && request.resource.data.originTableId is string
+              && request.resource.data.originTableNumber is int
+              && request.resource.data.takeawayNumber is int
+              && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableId == request.resource.data.originTableId
+              && get(/databases/$(database)/documents/qrSessions/$(request.resource.data.qrToken)).data.tableNumber == request.resource.data.originTableNumber
+            )
+          )
         );
 
       allow update: if legacyStaffClient()
@@ -131,6 +156,7 @@ service cloud.firestore {
               'quantity',
               'notes',
               'modifiers',
+              'options',
               'served',
               'servedAt'
             ])
@@ -143,6 +169,7 @@ service cloud.firestore {
             && request.resource.data.quantity <= 20
             && request.resource.data.notes is string
             && request.resource.data.modifiers is list
+            && request.resource.data.options is list
             && request.resource.data.served == false
             && request.resource.data.servedAt == null
           );
@@ -166,6 +193,16 @@ service cloud.firestore {
     // existing unauthenticated PIN-based staff client behavior for now.
     match /tables/{docId} {
       allow read, write: if legacyStaffClient();
+
+      // A signed-in anonymous QR customer may only mark the table connected
+      // to its currently active QR session as occupied while submitting an order.
+      allow update: if signedIn()
+        && resource.data.activeQrSessionId is string
+        && activeQrSession(resource.data.activeQrSessionId)
+        && get(/databases/$(database)/documents/qrSessions/$(resource.data.activeQrSessionId)).data.tableId == docId
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status == 'occupied';
     }
 
     match /cashDrawerSessions/{docId} {

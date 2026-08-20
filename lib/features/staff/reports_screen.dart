@@ -64,10 +64,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             key: ValueKey('${day.toIso8601String()}-$refresh'),
             future: future,
             builder: (context, snap) {
-              if (snap.connectionState != ConnectionState.done)
+              if (snap.connectionState != ConnectionState.done) {
                 return const Center(child: CircularProgressIndicator());
-              if (snap.hasError)
+              }
+              if (snap.hasError) {
                 return Text('Could not build report: ${snap.error}');
+              }
               final r = snap.data!;
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

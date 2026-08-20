@@ -139,28 +139,47 @@ class CashTransactionRepository {
     String? discountReason,
     int? cashReceivedCents,
   }) async {
-    final snap = await _orders.where('tableId', isEqualTo: table.id).get();
-    final orders = snap.docs.map(FoodOrder.fromDoc).toList();
-    final active = orders.where(
-      (o) => [
-        OrderStatus.reviewing,
-        OrderStatus.confirmed,
-        OrderStatus.ready,
-      ].contains(o.status),
-    );
-    if (active.isNotEmpty) {
+    final dineInSnap = await _orders
+        .where('tableId', isEqualTo: table.id)
+        .get();
+    final takeawaySnap = await _orders
+        .where('originTableId', isEqualTo: table.id)
+        .get();
+
+    final dineInOrders = dineInSnap.docs.map(FoodOrder.fromDoc).toList();
+    final takeawayOrders = takeawaySnap.docs
+        .map(FoodOrder.fromDoc)
+        .where((order) => order.source == OrderSource.takeaway)
+        .toList();
+
+    bool isBlocking(FoodOrder order) => [
+      OrderStatus.reviewing,
+      OrderStatus.confirmed,
+      OrderStatus.ready,
+    ].contains(order.status);
+
+    final hasBlocking =
+        dineInOrders.any(isBlocking) || takeawayOrders.any(isBlocking);
+    if (hasBlocking) {
       throw StateError(
-        'All active table orders must be served before settlement.',
+        'All active dine-in and takeaway orders must be served before checkout.',
       );
     }
-    final eligible = orders
-        .where((o) => o.status == OrderStatus.served)
+
+    final eligibleDineIn = dineInOrders
+        .where((order) => order.status == OrderStatus.served)
         .toList();
-    if (eligible.isEmpty) {
-      throw StateError('There are no served unpaid orders to settle.');
+    final eligibleTakeaway = takeawayOrders
+        .where((order) => order.status == OrderStatus.served)
+        .toList();
+
+    if (eligibleDineIn.isEmpty && eligibleTakeaway.isEmpty) {
+      throw StateError('There are no served unpaid orders to checkout.');
     }
-    return _completePayment(
-      orders: eligible,
+
+    return _completeTablePayment(
+      dineInOrders: eligibleDineIn,
+      takeawayOrders: eligibleTakeaway,
       table: table,
       staff: staff,
       settings: settings,
@@ -168,8 +187,161 @@ class CashTransactionRepository {
       discountPercent: discountPercent,
       discountReason: discountReason,
       cashReceivedCents: cashReceivedCents,
-      takeaway: false,
     );
+  }
+
+  Future<TransactionRecord> _completeTablePayment({
+    required List<FoodOrder> dineInOrders,
+    required List<FoodOrder> takeawayOrders,
+    required RestaurantTable table,
+    required StaffMember staff,
+    required RestaurantSettings settings,
+    required PaymentMethod paymentMethod,
+    required int discountPercent,
+    required String? discountReason,
+    required int? cashReceivedCents,
+  }) async {
+    var dineInSubtotal = 0;
+    for (final order in dineInOrders) {
+      dineInSubtotal += await orderRepository.orderSubtotalCents(order.id);
+    }
+
+    var takeawaySubtotal = 0;
+    for (final order in takeawayOrders) {
+      takeawaySubtotal += await orderRepository.orderSubtotalCents(order.id);
+    }
+
+    BillingSnapshot emptyBilling() => BillingSnapshot(
+      subtotalCents: 0,
+      discountPercent: discountPercent,
+      discountCents: 0,
+      serviceChargeCents: 0,
+      serviceTaxCents: 0,
+      takeawayChargeCents: 0,
+      roundingCents: 0,
+      grandTotalCents: 0,
+      discountReason: discountReason,
+    );
+
+    final dineInBilling = dineInOrders.isEmpty
+        ? emptyBilling()
+        : billingService.calculate(
+            subtotalCents: dineInSubtotal,
+            settings: settings,
+            takeaway: false,
+            discountPercent: discountPercent,
+            discountReason: discountReason,
+          );
+
+    final takeawayBilling = takeawayOrders.isEmpty
+        ? emptyBilling()
+        : billingService.calculate(
+            subtotalCents: takeawaySubtotal,
+            settings: settings,
+            takeaway: true,
+            discountPercent: discountPercent,
+            discountReason: discountReason,
+          );
+
+    final billing = BillingSnapshot(
+      subtotalCents:
+          dineInBilling.subtotalCents + takeawayBilling.subtotalCents,
+      discountPercent: discountPercent,
+      discountCents:
+          dineInBilling.discountCents + takeawayBilling.discountCents,
+      serviceChargeCents: dineInBilling.serviceChargeCents,
+      serviceTaxCents:
+          dineInBilling.serviceTaxCents + takeawayBilling.serviceTaxCents,
+      takeawayChargeCents: takeawayBilling.takeawayChargeCents,
+      roundingCents:
+          dineInBilling.roundingCents + takeawayBilling.roundingCents,
+      grandTotalCents:
+          dineInBilling.grandTotalCents + takeawayBilling.grandTotalCents,
+      discountReason: discountReason,
+    );
+
+    CashDrawerSession? drawer;
+    int? changeCents;
+    if (paymentMethod == PaymentMethod.cash && billing.grandTotalCents > 0) {
+      drawer = await getOpenDrawer();
+      if (drawer == null) {
+        throw StateError('Open the Cash Drawer before accepting cash.');
+      }
+      if (cashReceivedCents == null ||
+          cashReceivedCents < billing.grandTotalCents) {
+        throw StateError('Cash received is less than the amount due.');
+      }
+      changeCents = cashReceivedCents - billing.grandTotalCents;
+    }
+
+    final allOrders = <FoodOrder>[...dineInOrders, ...takeawayOrders];
+
+    // Reject stale payment state if Kitchen/Takeaway changed an order after the
+    // checkout screen was opened.
+    for (final order in allOrders) {
+      final latestDoc = await _orders.doc(order.id).get();
+      if (!latestDoc.exists ||
+          FoodOrder.fromDoc(latestDoc).status != OrderStatus.served) {
+        throw StateError('Order state changed before payment could complete.');
+      }
+    }
+
+    final transactionRef = _transactions.doc();
+    final batch = db.batch();
+    final orderType = dineInOrders.isNotEmpty && takeawayOrders.isNotEmpty
+        ? 'dineIn+takeaway'
+        : takeawayOrders.isNotEmpty
+        ? 'takeaway'
+        : 'dineIn';
+
+    batch.set(transactionRef, {
+      'orderIds': allOrders.map((order) => order.id).toList(),
+      'orderType': orderType,
+      'paymentMethod': paymentMethod.name,
+      'billing': billing.toMap(),
+      // Keep the component bills for reporting/audit while TransactionRecord
+      // continues to expose the combined total through `billing`.
+      'dineInBilling': dineInBilling.toMap(),
+      'takeawayBilling': takeawayBilling.toMap(),
+      'tableId': table.id,
+      'tableNumber': table.number,
+      'staffId': staff.id,
+      'staffName': staff.name,
+      'cashReceivedCents': cashReceivedCents,
+      'changeCents': changeCents,
+      'cashDrawerSessionId': drawer?.id,
+      'status': 'completed',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    for (final order in allOrders) {
+      batch.update(_orders.doc(order.id), {
+        'status': OrderStatus.paid.name,
+        'paidAt': FieldValue.serverTimestamp(),
+        'transactionId': transactionRef.id,
+      });
+    }
+
+    // Payment always closes the table QR session and releases the table.
+    final token = table.activeQrSessionId;
+    if (token != null && token.isNotEmpty) {
+      batch.update(db.collection('qrSessions').doc(token), {
+        'active': false,
+        'closedAt': FieldValue.serverTimestamp(),
+        'closureReason': 'paid',
+      });
+    }
+
+    batch.update(db.collection('tables').doc(table.id), {
+      'status': TableStatus.available.name,
+      'activeQrSessionId': null,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    final created = await transactionRef.get();
+    return TransactionRecord.fromDoc(created);
   }
 
   Future<TransactionRecord> payTakeaway({

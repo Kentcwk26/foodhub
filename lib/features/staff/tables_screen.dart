@@ -140,12 +140,13 @@ class TablesScreen extends ConsumerWidget {
         reservations
             .where(
               (reservation) =>
-                  reservation.status == ReservationStatus.booked &&
+                  (reservation.status == ReservationStatus.booked ||
+                      reservation.status == ReservationStatus.delayed) &&
                   (reservation.tableId == table.id ||
                       reservation.tableNumber == table.number),
             )
             .toList()
-          ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
+          ..sort((a, b) => a.effectiveDateTime.compareTo(b.effectiveDateTime));
 
     if (matches.isEmpty) {
       return null;
@@ -155,7 +156,7 @@ class TablesScreen extends ConsumerWidget {
 
     // Prefer the next upcoming reservation.
     for (final reservation in matches) {
-      if (!reservation.dateTime.isBefore(now)) {
+      if (!reservation.effectiveDateTime.isBefore(now)) {
         return reservation;
       }
     }
@@ -315,7 +316,9 @@ class _TableCard extends ConsumerWidget {
     // is RESERVED instead.
     final isReserved = !isOccupied && reservation != null;
 
-    final visualState = isOccupied
+    final visualState = !table.serviceEnabled && !isOccupied
+        ? _TableVisualState.unavailable
+        : isOccupied
         ? _TableVisualState.occupied
         : isReserved
         ? _TableVisualState.reserved
@@ -325,6 +328,7 @@ class _TableCard extends ConsumerWidget {
       _TableVisualState.available => Icons.event_seat_outlined,
       _TableVisualState.reserved => Icons.event_outlined,
       _TableVisualState.occupied => Icons.groups_2_outlined,
+      _TableVisualState.unavailable => Icons.block_outlined,
     };
 
     final cardColor = switch (visualState) {
@@ -339,14 +343,14 @@ class _TableCard extends ConsumerWidget {
       ),
 
       _TableVisualState.available => scheme.surface,
+      _TableVisualState.unavailable => scheme.surfaceContainerHighest,
     };
 
     final accentColor = switch (visualState) {
       _TableVisualState.occupied => scheme.error,
-
       _TableVisualState.reserved => Colors.amber.shade900,
-
       _TableVisualState.available => scheme.primary,
+      _TableVisualState.unavailable => scheme.outline,
     };
 
     final iconBackground = Color.alphaBlend(
@@ -466,7 +470,7 @@ class _TableCard extends ConsumerWidget {
   }
 }
 
-enum _TableVisualState { available, reserved, occupied }
+enum _TableVisualState { available, reserved, occupied, unavailable }
 
 class _ReservationInfo extends StatelessWidget {
   const _ReservationInfo({required this.reservation});
@@ -481,7 +485,7 @@ class _ReservationInfo extends StatelessWidget {
 
     final dateText = DateFormat(
       'dd MMM yyyy • h:mm a',
-    ).format(reservation.dateTime);
+    ).format(reservation.effectiveDateTime);
 
     final guestText = reservation.guestCount == 1
         ? '1 guest'
@@ -527,7 +531,9 @@ class _ReservationInfo extends StatelessWidget {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  dateText,
+                  reservation.delayMinutes > 0
+                      ? '$dateText · +${reservation.delayMinutes} min'
+                      : dateText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -666,6 +672,11 @@ class _TableStateChip extends StatelessWidget {
         label = 'Available';
         background = scheme.primaryContainer.withValues(alpha: 0.55);
         foreground = scheme.onPrimaryContainer;
+
+      case _TableVisualState.unavailable:
+        label = 'Unavailable';
+        background = scheme.surfaceContainerHighest;
+        foreground = scheme.onSurfaceVariant;
     }
 
     return Container(

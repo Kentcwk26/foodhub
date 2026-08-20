@@ -19,26 +19,36 @@ Future<String?> askText(
   TextInputType? keyboardType,
 }) async {
   final controller = TextEditingController(text: initial);
+  final initialValue = initial.trim();
   return showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: controller,
-        keyboardType: keyboardType,
-        autofocus: true,
-        decoration: InputDecoration(labelText: label),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, controller.text),
-          child: const Text('Save'),
-        ),
-      ],
+    builder: (context) => StatefulBuilder(
+      builder: (context, setDialogState) {
+        final value = controller.text.trim();
+        final canSave = value.isNotEmpty && value != initialValue;
+        return AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            keyboardType: keyboardType,
+            autofocus: true,
+            decoration: InputDecoration(labelText: label),
+            onChanged: (_) => setDialogState(() {}),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: canSave
+                  ? () => Navigator.pop(context, controller.text.trim())
+                  : null,
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
     ),
   );
 }
@@ -76,15 +86,27 @@ class OrderItemsView extends StatelessWidget {
                         item.name,
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
-                      if (item.modifiers.isNotEmpty)
+                      if (item.modifiers.isNotEmpty || item.options.isNotEmpty)
                         Text(
-                          item.modifiers.map((m) => m.name).join(', '),
+                          [
+                            ...item.modifiers.map((m) => m.name),
+                            ...item.options.map((o) => o.name),
+                          ].join(', '),
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       if (item.notes.isNotEmpty)
-                        Text(
-                          'Note: ${item.notes}',
-                          style: Theme.of(context).textTheme.bodySmall,
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6.0),
+                          child: Text(
+                            'Note: ${item.notes}',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  fontStyle: FontStyle.italic,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurface,
+                                ),
+                          ),
                         ),
                     ],
                   ),

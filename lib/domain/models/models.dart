@@ -16,7 +16,7 @@ enum OrderSource { customer, staff, takeaway }
 
 enum OrderStatus { reviewing, confirmed, ready, served, paid, voided }
 
-enum ReservationStatus { booked, seated, completed, cancelled }
+enum ReservationStatus { booked, delayed, seated, completed, cancelled, noShow }
 
 enum PaymentMethod { cash, card }
 
@@ -73,12 +73,14 @@ class RestaurantTable {
     required this.capacity,
     required this.status,
     this.activeQrSessionId,
+    this.serviceEnabled = true,
   });
   final String id;
   final int number;
   final int capacity;
   final TableStatus status;
   final String? activeQrSessionId;
+  final bool serviceEnabled;
 
   bool get qrActive =>
       activeQrSessionId != null && activeQrSessionId!.isNotEmpty;
@@ -95,6 +97,7 @@ class RestaurantTable {
         TableStatus.available,
       ),
       activeQrSessionId: d['activeQrSessionId'] as String?,
+      serviceEnabled: d['serviceEnabled'] as bool? ?? true,
     );
   }
 }
@@ -132,11 +135,29 @@ class QrSession {
 }
 
 class MenuCategory {
-  const MenuCategory({required this.id, required this.name});
+  const MenuCategory({
+    required this.id,
+    required this.name,
+    this.code = '',
+    this.createdAt,
+    this.updatedAt,
+  });
+
   final String id;
   final String name;
+  final String code;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
   factory MenuCategory.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
-    return MenuCategory(id: doc.id, name: doc.data()?['name'] as String? ?? '');
+    final d = _map(doc.data());
+    return MenuCategory(
+      id: doc.id,
+      name: d['name'] as String? ?? '',
+      code: d['code'] as String? ?? '',
+      createdAt: _date(d['createdAt']),
+      updatedAt: _date(d['updatedAt']),
+    );
   }
 }
 
@@ -163,6 +184,41 @@ class MenuModifier {
   };
 }
 
+class MenuOption {
+  const MenuOption({
+    required this.id,
+    required this.name,
+    required this.priceDeltaCents,
+    this.group = '',
+  });
+  final String id;
+  final String name;
+  final int priceDeltaCents;
+
+  /// Options in the same non-empty group are mutually exclusive.
+  /// Different groups can still be selected together.
+  ///
+  /// Example:
+  /// - group `Spaghetti`: Extra Spaghetti / Less Spaghetti
+  /// - group `Coleslaw`: Extra Coleslaw / Less Coleslaw / No Coleslaw
+  /// - group `Fries`: Extra Fries / Less Fries / No Fries
+  final String group;
+
+  factory MenuOption.fromMap(Map<String, dynamic> d) => MenuOption(
+    id: d['id'] as String? ?? '',
+    name: d['name'] as String? ?? '',
+    priceDeltaCents: (d['priceDeltaCents'] as num?)?.round() ?? 0,
+    group: d['group'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'name': name,
+    'priceDeltaCents': priceDeltaCents,
+    'group': group.trim(),
+  };
+}
+
 class MenuItem {
   const MenuItem({
     required this.id,
@@ -171,11 +227,13 @@ class MenuItem {
     required this.priceCents,
     required this.categoryId,
     required this.available,
+    this.code = '',
     this.imageUrl,
     this.imagePath,
     this.videoUrl,
     this.videoPath,
     this.modifiers = const [],
+    this.options = const [],
   });
   final String id;
   final String name;
@@ -183,17 +241,23 @@ class MenuItem {
   final int priceCents;
   final String categoryId;
   final bool available;
+  final String code;
   final String? imageUrl;
   final String? imagePath;
   final String? videoUrl;
   final String? videoPath;
   final List<MenuModifier> modifiers;
+  final List<MenuOption> options;
 
   factory MenuItem.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = _map(doc.data());
     final modifiers = (d['modifiers'] as List? ?? const [])
         .whereType<Map>()
         .map((m) => MenuModifier.fromMap(Map<String, dynamic>.from(m)))
+        .toList();
+    final options = (d['options'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) => MenuOption.fromMap(Map<String, dynamic>.from(m)))
         .toList();
     return MenuItem(
       id: doc.id,
@@ -202,11 +266,13 @@ class MenuItem {
       priceCents: (d['priceCents'] as num?)?.round() ?? 0,
       categoryId: d['categoryId'] as String? ?? '',
       available: d['available'] as bool? ?? true,
+      code: d['code'] as String? ?? '',
       imageUrl: d['imageUrl'] as String?,
       imagePath: d['imagePath'] as String?,
       videoUrl: d['videoUrl'] as String?,
       videoPath: d['videoPath'] as String?,
       modifiers: modifiers,
+      options: options,
     );
   }
 }
@@ -222,6 +288,7 @@ class OrderItem {
     this.served = false,
     this.servedAt,
     this.modifiers = const [],
+    this.options = const [],
   });
   final String id;
   final String menuItemId;
@@ -232,6 +299,7 @@ class OrderItem {
   final bool served;
   final DateTime? servedAt;
   final List<MenuModifier> modifiers;
+  final List<MenuOption> options;
 
   int get lineTotalCents => unitPriceCents * quantity;
 
@@ -240,6 +308,10 @@ class OrderItem {
     final modifiers = (d['modifiers'] as List? ?? const [])
         .whereType<Map>()
         .map((m) => MenuModifier.fromMap(Map<String, dynamic>.from(m)))
+        .toList();
+    final options = (d['options'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) => MenuOption.fromMap(Map<String, dynamic>.from(m)))
         .toList();
     return OrderItem(
       id: doc.id,
@@ -251,6 +323,7 @@ class OrderItem {
       served: d['served'] as bool? ?? false,
       servedAt: _date(d['servedAt']),
       modifiers: modifiers,
+      options: options,
     );
   }
 }
@@ -262,6 +335,8 @@ class FoodOrder {
     required this.status,
     this.tableId,
     this.tableNumber,
+    this.originTableId,
+    this.originTableNumber,
     this.qrToken,
     this.customerUid,
     this.customerName,
@@ -276,6 +351,10 @@ class FoodOrder {
   final OrderStatus status;
   final String? tableId;
   final int? tableNumber;
+
+  final String? originTableId;
+  final int? originTableNumber;
+
   final String? qrToken;
   final String? customerUid;
   final String? customerName;
@@ -311,6 +390,8 @@ class FoodOrder {
       ),
       tableId: d['tableId'] as String?,
       tableNumber: (d['tableNumber'] as num?)?.round(),
+      originTableId: d['originTableId'] as String?,
+      originTableNumber: (d['originTableNumber'] as num?)?.round(),
       qrToken: d['qrToken'] as String?,
       customerUid: d['customerUid'] as String?,
       customerName: d['customerName'] as String?,
@@ -329,26 +410,37 @@ class CartLine {
     required this.quantity,
     this.notes = '',
     this.modifiers = const [],
+    this.options = const [],
+    this.takeaway = false,
   });
   final MenuItem item;
   final int quantity;
   final String notes;
   final List<MenuModifier> modifiers;
+  final List<MenuOption> options;
+  final bool takeaway;
 
   int get modifierDeltaCents =>
       modifiers.fold(0, (sum, m) => sum + m.priceDeltaCents);
-  int get effectiveUnitCents => item.priceCents + modifierDeltaCents;
+  int get optionDeltaCents =>
+      options.fold(0, (sum, o) => sum + o.priceDeltaCents);
+  int get effectiveUnitCents =>
+      item.priceCents + modifierDeltaCents + optionDeltaCents;
   int get lineTotalCents => effectiveUnitCents * quantity;
 
   CartLine copyWith({
     int? quantity,
     String? notes,
     List<MenuModifier>? modifiers,
+    List<MenuOption>? options,
+    bool? takeaway,
   }) => CartLine(
     item: item,
     quantity: quantity ?? this.quantity,
     notes: notes ?? this.notes,
     modifiers: modifiers ?? this.modifiers,
+    options: options ?? this.options,
+    takeaway: takeaway ?? this.takeaway,
   );
 }
 
@@ -363,16 +455,24 @@ class Reservation {
     this.tableId,
     this.tableNumber,
     this.notes = '',
+    this.delayMinutes = 0,
   });
   final String id;
   final String customerName;
   final String phone;
   final int guestCount;
+
+  /// Original reservation time. Delays are stored separately so staff can
+  /// never extend a reservation by more than one hour in total.
   final DateTime dateTime;
   final ReservationStatus status;
   final String? tableId;
   final int? tableNumber;
   final String notes;
+  final int delayMinutes;
+
+  DateTime get effectiveDateTime =>
+      dateTime.add(Duration(minutes: delayMinutes));
 
   factory Reservation.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = _map(doc.data());
@@ -390,6 +490,7 @@ class Reservation {
       tableId: d['tableId'] as String?,
       tableNumber: (d['tableNumber'] as num?)?.round(),
       notes: d['notes'] as String? ?? '',
+      delayMinutes: (d['delayMinutes'] as num?)?.round() ?? 0,
     );
   }
 }
@@ -648,6 +749,7 @@ class RestaurantSettings {
     this.roundingEnabled = true,
     this.roundingIncrementCents = 5,
     this.discountReasonThresholdPercent = 50,
+    this.closingTimeMinutes = 1439,
   });
 
   final String restaurantName;
@@ -665,6 +767,10 @@ class RestaurantSettings {
   final bool roundingEnabled;
   final int roundingIncrementCents;
   final int discountReasonThresholdPercent;
+
+  /// Restaurant closing time as minutes after midnight.
+  /// Defaults to 23:59 until staff configures the actual closing time.
+  final int closingTimeMinutes;
 
   factory RestaurantSettings.fromDoc(
     DocumentSnapshot<Map<String, dynamic>> doc,
@@ -690,6 +796,7 @@ class RestaurantSettings {
           (d['roundingIncrementCents'] as num?)?.round() ?? 5,
       discountReasonThresholdPercent:
           (d['discountReasonThresholdPercent'] as num?)?.round() ?? 50,
+      closingTimeMinutes: (d['closingTimeMinutes'] as num?)?.round() ?? 1439,
     );
   }
 
@@ -709,5 +816,6 @@ class RestaurantSettings {
     'roundingEnabled': roundingEnabled,
     'roundingIncrementCents': roundingIncrementCents,
     'discountReasonThresholdPercent': discountReasonThresholdPercent,
+    'closingTimeMinutes': closingTimeMinutes,
   };
 }

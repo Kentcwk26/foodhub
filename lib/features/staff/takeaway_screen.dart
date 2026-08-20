@@ -180,12 +180,13 @@ class _TakeawayCard extends ConsumerWidget {
             discountReason: draft.reason,
             cashReceivedCents: draft.cashReceived,
           );
-      if (context.mounted)
+      if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Paid ${formatMoney(tx.billing.grandTotalCents)}'),
           ),
         );
+      }
     } catch (e) {
       await showError(context, e);
     }

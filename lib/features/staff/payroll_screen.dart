@@ -52,14 +52,16 @@ class PayrollScreen extends ConsumerWidget {
                       ? PopupMenuButton<String>(
                           onSelected: (value) async {
                             try {
-                              if (value == 'paid')
+                              if (value == 'paid') {
                                 await ref
                                     .read(operationsRepositoryProvider)
                                     .markPayrollPaid(r.id);
-                              if (value == 'delete')
+                              }
+                              if (value == 'delete') {
                                 await ref
                                     .read(operationsRepositoryProvider)
                                     .deleteDraftPayroll(r);
+                              }
                             } catch (e) {
                               if (context.mounted) await showError(context, e);
                             }

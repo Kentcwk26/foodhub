@@ -33,6 +33,7 @@ class TableQrRepository {
         'capacity': capacity,
         'status': TableStatus.available.name,
         'activeQrSessionId': null,
+        'serviceEnabled': true,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -49,6 +50,9 @@ class TableQrRepository {
       final latest = await tx.get(tableRef);
       if (!latest.exists) throw StateError('Table no longer exists.');
       final current = RestaurantTable.fromDoc(latest);
+      if (!current.serviceEnabled) {
+        throw StateError('This table is currently unavailable.');
+      }
       final existingToken = current.activeQrSessionId;
       if (existingToken != null && existingToken.isNotEmpty) {
         final existingRef = _sessions.doc(existingToken);
@@ -88,8 +92,9 @@ class TableQrRepository {
     final doc = await _sessions.doc(token).get();
     if (!doc.exists) throw StateError('QR session not found.');
     final session = QrSession.fromDoc(doc);
-    if (!session.active)
+    if (!session.active) {
       throw StateError('This QR ordering session is closed.');
+    }
     return session;
   }
 
@@ -121,5 +126,68 @@ class TableQrRepository {
         });
       }
     });
+  }
+
+  Future<void> updateTableDetails({
+    required RestaurantTable table,
+    required int number,
+    required int capacity,
+    required bool serviceEnabled,
+  }) async {
+    if (number == table.number &&
+        capacity == table.capacity &&
+        serviceEnabled == table.serviceEnabled) {
+      return;
+    }
+
+    if (number < 1) {
+      throw StateError('Table number must be at least 1.');
+    }
+    if (capacity < 1) {
+      throw StateError('Table capacity must be at least 1.');
+    }
+
+    final duplicates = await _tables.where('number', isEqualTo: number).get();
+    if (duplicates.docs.any((doc) => doc.id != table.id)) {
+      throw StateError('Table $number already exists.');
+    }
+
+    if (!serviceEnabled && table.qrActive) {
+      throw StateError(
+        'Close the QR session before making this table unavailable.',
+      );
+    }
+
+    final linkedReservations = await db
+        .collection('reservations')
+        .where('tableId', isEqualTo: table.id)
+        .get();
+
+    final batch = db.batch();
+    batch.update(_tables.doc(table.id), {
+      'number': number,
+      'capacity': capacity,
+      'serviceEnabled': serviceEnabled,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    for (final reservation in linkedReservations.docs) {
+      final status = reservation.data()['status'] as String?;
+      if (status == ReservationStatus.booked.name ||
+          status == ReservationStatus.delayed.name ||
+          status == ReservationStatus.seated.name) {
+        batch.update(reservation.reference, {
+          'tableNumber': number,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
+    final token = table.activeQrSessionId;
+    if (token != null && token.isNotEmpty) {
+      batch.update(_sessions.doc(token), {'tableNumber': number});
+    }
+
+    await batch.commit();
   }
 }

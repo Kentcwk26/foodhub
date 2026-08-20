@@ -39,6 +39,147 @@ Future<void> showReservationForTable(
   }
 }
 
+/// Opens the existing reservation editor from another staff screen.
+///
+/// This intentionally reuses the same reservation dialog as the Reservations
+/// screen so table details and reservation management stay consistent.
+Future<void> editExistingReservation(
+  BuildContext context,
+  WidgetRef ref, {
+  required List<RestaurantTable> tables,
+  required Reservation reservation,
+}) async {
+  final result = await showDialog<Reservation>(
+    context: context,
+    builder: (_) => _ReservationDialog(existing: reservation, tables: tables),
+  );
+
+  if (result == null || !context.mounted) return;
+
+  try {
+    await ref.read(operationsRepositoryProvider).saveReservation(result);
+
+    if (!context.mounted) return;
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Reservation updated.')));
+  } catch (e) {
+    if (context.mounted) {
+      await showError(context, e);
+    }
+  }
+}
+
+/// Updates the reservation lifecycle status while preserving its details.
+///
+/// Choosing Delayed opens a controlled 15/30/45/60 minute delay picker. The
+/// repository enforces the one-hour limit and prevents the delayed arrival time
+/// from passing the configured shop closing time.
+Future<void> updateReservationStatus(
+  BuildContext context,
+  WidgetRef ref, {
+  required Reservation reservation,
+  required ReservationStatus status,
+}) async {
+  if (reservation.status == status && status != ReservationStatus.delayed) {
+    return;
+  }
+
+  try {
+    if (status == ReservationStatus.delayed) {
+      final delayMinutes = await _chooseDelayMinutes(
+        context,
+        currentMinutes: reservation.delayMinutes,
+      );
+      if (delayMinutes == null || !context.mounted) return;
+
+      final settings = await ref
+          .read(operationsRepositoryProvider)
+          .getSettings();
+
+      await ref
+          .read(operationsRepositoryProvider)
+          .delayReservation(
+            reservation: reservation,
+            delayMinutes: delayMinutes,
+            closingTimeMinutes: settings.closingTimeMinutes,
+          );
+    } else {
+      await ref
+          .read(operationsRepositoryProvider)
+          .saveReservation(
+            Reservation(
+              id: reservation.id,
+              customerName: reservation.customerName,
+              phone: reservation.phone,
+              guestCount: reservation.guestCount,
+              dateTime: reservation.dateTime,
+              status: status,
+              tableId: reservation.tableId,
+              tableNumber: reservation.tableNumber,
+              notes: reservation.notes,
+              delayMinutes: status == ReservationStatus.booked
+                  ? 0
+                  : reservation.delayMinutes,
+            ),
+          );
+    }
+
+    if (!context.mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          status == ReservationStatus.delayed
+              ? 'Reservation delay updated.'
+              : 'Reservation marked ${reservationStatusLabel(status)}.',
+        ),
+      ),
+    );
+  } catch (e) {
+    if (context.mounted) {
+      await showError(context, e);
+    }
+  }
+}
+
+String reservationStatusLabel(ReservationStatus status) {
+  return switch (status) {
+    ReservationStatus.noShow => 'No-show',
+    _ => prettyEnum(status),
+  };
+}
+
+Future<int?> _chooseDelayMinutes(
+  BuildContext context, {
+  required int currentMinutes,
+}) {
+  return showDialog<int>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Delay reservation'),
+      content: const Text(
+        'Choose the new total delay. Reservations can be delayed by at most '
+        'one hour and cannot be moved past the shop closing time.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        for (final minutes in const [15, 30, 45, 60])
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(context, minutes),
+            child: Text(
+              minutes == currentMinutes ? '$minutes min ✓' : '$minutes min',
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
 class ReservationsScreen extends ConsumerWidget {
   const ReservationsScreen({super.key});
 
@@ -61,6 +202,7 @@ class ReservationsScreen extends ConsumerWidget {
               .where(
                 (r) =>
                     r.status == ReservationStatus.booked ||
+                    r.status == ReservationStatus.delayed ||
                     r.status == ReservationStatus.seated,
               )
               .toList();
@@ -68,7 +210,8 @@ class ReservationsScreen extends ConsumerWidget {
               .where(
                 (r) =>
                     r.status == ReservationStatus.completed ||
-                    r.status == ReservationStatus.cancelled,
+                    r.status == ReservationStatus.cancelled ||
+                    r.status == ReservationStatus.noShow,
               )
               .toList();
           return ListView(
@@ -158,37 +301,32 @@ class _ReservationCard extends ConsumerWidget {
         '${reservation.customerName} · ${reservation.guestCount} guest(s)',
       ),
       subtitle: Text(
-        '${DateFormat.yMMMd().add_jm().format(reservation.dateTime)}\n${reservation.phone}${reservation.tableNumber == null ? '' : ' · Table ${reservation.tableNumber}'}${reservation.notes.isEmpty ? '' : '\n${reservation.notes}'}',
+        '${DateFormat.yMMMd().add_jm().format(reservation.effectiveDateTime)}'
+        '${reservation.delayMinutes > 0 ? ' · +${reservation.delayMinutes} min' : ''}'
+        '\n${reservation.phone}${reservation.tableNumber == null ? '' : ' · Table ${reservation.tableNumber}'}'
+        '${reservation.notes.isEmpty ? '' : '\n${reservation.notes}'}',
       ),
       isThreeLine: reservation.notes.isNotEmpty,
-      leading: StatusChip(prettyEnum(reservation.status)),
+      leading: StatusChip(reservationStatusLabel(reservation.status)),
       trailing: PopupMenuButton<String>(
         onSelected: (value) async {
           try {
             if (value == 'edit') onEdit();
-            if (value == 'delete')
+            if (value == 'delete') {
               await ref
                   .read(operationsRepositoryProvider)
                   .deleteReservation(reservation.id);
+            }
             if (value.startsWith('status:')) {
               final next = ReservationStatus.values.firstWhere(
                 (s) => s.name == value.substring(7),
               );
-              await ref
-                  .read(operationsRepositoryProvider)
-                  .saveReservation(
-                    Reservation(
-                      id: reservation.id,
-                      customerName: reservation.customerName,
-                      phone: reservation.phone,
-                      guestCount: reservation.guestCount,
-                      dateTime: reservation.dateTime,
-                      status: next,
-                      tableId: reservation.tableId,
-                      tableNumber: reservation.tableNumber,
-                      notes: reservation.notes,
-                    ),
-                  );
+              await updateReservationStatus(
+                context,
+                ref,
+                reservation: reservation,
+                status: next,
+              );
             }
           } catch (e) {
             if (context.mounted) await showError(context, e);
@@ -199,7 +337,7 @@ class _ReservationCard extends ConsumerWidget {
           for (final s in ReservationStatus.values)
             PopupMenuItem(
               value: 'status:${s.name}',
-              child: Text('Mark ${prettyEnum(s)}'),
+              child: Text('Mark ${reservationStatusLabel(s)}'),
             ),
           const PopupMenuItem(value: 'delete', child: Text('Delete')),
         ],
@@ -254,9 +392,52 @@ class _ReservationDialogState extends State<_ReservationDialog> {
     super.dispose();
   }
 
+  int get _guestCount => int.tryParse(guests.text.trim()) ?? 0;
+
+  bool get _hasValidInput {
+    if (name.text.trim().isEmpty || _guestCount < 1) return false;
+    final delay = widget.existing?.delayMinutes ?? 0;
+    if (status == ReservationStatus.delayed && delay == 0) return false;
+    if ((widget.existing == null ||
+            status == ReservationStatus.booked ||
+            status == ReservationStatus.delayed) &&
+        !dateTime
+            .add(
+              Duration(
+                minutes: status == ReservationStatus.delayed ? delay : 0,
+              ),
+            )
+            .isAfter(DateTime.now())) {
+      return false;
+    }
+    return true;
+  }
+
+  bool get _hasChanges {
+    final existing = widget.existing;
+    if (existing == null) return _hasValidInput;
+    final selectedTable = widget.tables
+        .where((t) => t.id == tableId)
+        .firstOrNull;
+    final nextDelay = status == ReservationStatus.delayed
+        ? existing.delayMinutes
+        : 0;
+    return existing.customerName.trim() != name.text.trim() ||
+        existing.phone.trim() != phone.text.trim() ||
+        existing.guestCount != _guestCount ||
+        !existing.dateTime.isAtSameMomentAs(dateTime) ||
+        existing.status != status ||
+        existing.tableId != selectedTable?.id ||
+        existing.tableNumber != selectedTable?.number ||
+        existing.notes.trim() != notes.text.trim() ||
+        existing.delayMinutes != nextDelay;
+  }
+
+  bool get _canSave => _hasValidInput && _hasChanges;
+
   @override
   Widget build(BuildContext context) {
-    final guestCount = int.tryParse(guests.text) ?? 0;
+    final guestCount = _guestCount;
     final fitting = widget.tables
         .where((t) => t.capacity >= guestCount)
         .toList();
@@ -272,11 +453,13 @@ class _ReservationDialogState extends State<_ReservationDialog> {
               TextField(
                 controller: name,
                 decoration: const InputDecoration(labelText: 'Customer name'),
+                onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: phone,
                 decoration: const InputDecoration(labelText: 'Phone'),
+                onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -303,7 +486,7 @@ class _ReservationDialogState extends State<_ReservationDialog> {
                     context: context,
                     initialTime: TimeOfDay.fromDateTime(dateTime),
                   );
-                  if (t != null)
+                  if (t != null) {
                     setState(
                       () => dateTime = DateTime(
                         d.year,
@@ -313,6 +496,7 @@ class _ReservationDialogState extends State<_ReservationDialog> {
                         t.minute,
                       ),
                     );
+                  }
                 },
               ),
               DropdownButtonFormField<String?>(
@@ -349,7 +533,7 @@ class _ReservationDialogState extends State<_ReservationDialog> {
                     .map(
                       (s) => DropdownMenuItem(
                         value: s,
-                        child: Text(prettyEnum(s)),
+                        child: Text(reservationStatusLabel(s)),
                       ),
                     )
                     .toList(),
@@ -360,6 +544,7 @@ class _ReservationDialogState extends State<_ReservationDialog> {
                 controller: notes,
                 maxLines: 3,
                 decoration: const InputDecoration(labelText: 'Notes'),
+                onChanged: (_) => setState(() {}),
               ),
             ],
           ),
@@ -371,25 +556,44 @@ class _ReservationDialogState extends State<_ReservationDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () {
-            final table = widget.tables
-                .where((t) => t.id == tableId)
-                .firstOrNull;
-            Navigator.pop(
-              context,
-              Reservation(
-                id: widget.existing?.id ?? '',
-                customerName: name.text.trim(),
-                phone: phone.text.trim(),
-                guestCount: int.tryParse(guests.text) ?? 0,
-                dateTime: dateTime,
-                status: status,
-                tableId: table?.id,
-                tableNumber: table?.number,
-                notes: notes.text.trim(),
-              ),
-            );
-          },
+          onPressed: _canSave
+              ? () {
+                  final existingDelay = widget.existing?.delayMinutes ?? 0;
+                  if (status == ReservationStatus.delayed &&
+                      existingDelay == 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Save the reservation first, then use the Delay action '
+                          'to choose 15, 30, 45, or 60 minutes.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+
+                  final table = widget.tables
+                      .where((t) => t.id == tableId)
+                      .firstOrNull;
+                  Navigator.pop(
+                    context,
+                    Reservation(
+                      id: widget.existing?.id ?? '',
+                      customerName: name.text.trim(),
+                      phone: phone.text.trim(),
+                      guestCount: int.tryParse(guests.text) ?? 0,
+                      dateTime: dateTime,
+                      status: status,
+                      tableId: table?.id,
+                      tableNumber: table?.number,
+                      notes: notes.text.trim(),
+                      delayMinutes: status == ReservationStatus.delayed
+                          ? existingDelay
+                          : 0,
+                    ),
+                  );
+                }
+              : null,
           child: const Text('Save'),
         ),
       ],

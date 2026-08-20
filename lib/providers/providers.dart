@@ -71,42 +71,113 @@ final staffSessionProvider =
       StaffSessionController.new,
     );
 
+String cartLineKey(
+  MenuItem item, {
+  List<MenuModifier> modifiers = const [],
+  List<MenuOption> options = const [],
+  bool takeaway = false,
+}) {
+  final modifierIds = modifiers.map((modifier) => modifier.id).toList()..sort();
+  final optionIds = options.map((option) => option.id).toList()..sort();
+  final fulfilment = takeaway ? 'takeaway' : 'dineIn';
+
+  return '${item.id}|m:${modifierIds.join(',')}|o:${optionIds.join(',')}|f:$fulfilment';
+}
+
+String cartLineKeyForLine(CartLine line) => cartLineKey(
+  line.item,
+  modifiers: line.modifiers,
+  options: line.options,
+  takeaway: line.takeaway,
+);
+
 class CartController extends Notifier<Map<String, CartLine>> {
   @override
   Map<String, CartLine> build() => const {};
 
-  void add(MenuItem item, {List<MenuModifier> modifiers = const []}) {
-    final current = state[item.id];
+  void add(
+    MenuItem item, {
+    List<MenuModifier> modifiers = const [],
+    List<MenuOption> options = const [],
+    bool takeaway = false,
+  }) {
+    final key = cartLineKey(
+      item,
+      modifiers: modifiers,
+      options: options,
+      takeaway: takeaway,
+    );
+    final current = state[key];
     final next = current == null
-        ? CartLine(item: item, quantity: 1, modifiers: modifiers)
+        ? CartLine(
+            item: item,
+            quantity: 1,
+            modifiers: modifiers,
+            options: options,
+            takeaway: takeaway,
+          )
         : current.copyWith(quantity: current.quantity + 1);
-    state = {...state, item.id: next};
+
+    state = {...state, key: next};
   }
 
-  void setQuantity(String itemId, int quantity) {
+  void setQuantity(String lineKey, int quantity) {
     if (quantity <= 0) {
-      remove(itemId);
+      remove(lineKey);
       return;
     }
-    final current = state[itemId];
+
+    final current = state[lineKey];
     if (current == null) return;
-    state = {...state, itemId: current.copyWith(quantity: quantity)};
+
+    state = {...state, lineKey: current.copyWith(quantity: quantity)};
   }
 
-  void setNotes(String itemId, String notes) {
-    final current = state[itemId];
+  void setNotes(String lineKey, String notes) {
+    final current = state[lineKey];
     if (current == null) return;
-    state = {...state, itemId: current.copyWith(notes: notes)};
+
+    state = {...state, lineKey: current.copyWith(notes: notes)};
   }
 
-  void setModifiers(String itemId, List<MenuModifier> modifiers) {
-    final current = state[itemId];
+  void setModifiers(String lineKey, List<MenuModifier> modifiers) {
+    final current = state[lineKey];
     if (current == null) return;
-    state = {...state, itemId: current.copyWith(modifiers: modifiers)};
+
+    _replaceLine(lineKey, current.copyWith(modifiers: modifiers));
   }
 
-  void remove(String itemId) {
-    final copy = {...state}..remove(itemId);
+  void setOptions(String lineKey, List<MenuOption> options) {
+    final current = state[lineKey];
+    if (current == null) return;
+
+    _replaceLine(lineKey, current.copyWith(options: options));
+  }
+
+  void setTakeaway(String lineKey, bool takeaway) {
+    final current = state[lineKey];
+    if (current == null || current.takeaway == takeaway) return;
+
+    _replaceLine(lineKey, current.copyWith(takeaway: takeaway));
+  }
+
+  void _replaceLine(String oldKey, CartLine next) {
+    final nextKey = cartLineKeyForLine(next);
+    final copy = {...state}..remove(oldKey);
+    final existing = copy[nextKey];
+
+    copy[nextKey] = existing == null
+        ? next
+        : existing.copyWith(
+            quantity: existing.quantity + next.quantity,
+            notes: next.notes.isNotEmpty ? next.notes : existing.notes,
+          );
+
+    state = copy;
+  }
+
+  void remove(String lineKey) {
+    final copy = {...state}..remove(lineKey);
     state = copy;
   }
 

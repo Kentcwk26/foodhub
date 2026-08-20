@@ -38,13 +38,15 @@ class MyOrdersScreen extends ConsumerWidget {
           if (userSnap.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
+
           if (userSnap.hasError || userSnap.data == null) {
             return Center(
               child: AdaptivePage(
                 maxWidth: 620,
-                child: Text(
-                  'Guest session error: ${userSnap.error}',
-                  textAlign: TextAlign.center,
+                child: _OrdersMessageCard(
+                  icon: Icons.person_off_outlined,
+                  title: 'Guest session unavailable',
+                  message: 'Guest session error: ${userSnap.error}',
                 ),
               ),
             );
@@ -61,35 +63,97 @@ class MyOrdersScreen extends ConsumerWidget {
               if (!snap.hasData) {
                 return const Center(child: CircularProgressIndicator());
               }
+
               final orders = snap.data!;
               if (orders.isEmpty) {
                 return _EmptyOrders(token: token);
               }
 
               return AdaptiveScrollPage(
-                maxWidth: 880,
+                maxWidth: 1200,
                 children: [
-                  Text(
-                    'Your table orders',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Open an order to review its live status and available actions.',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
+                  _OrdersHero(orderCount: orders.length),
                   const SizedBox(height: 18),
-                  for (final order in orders) ...[
-                    _OrderCard(token: token, order: order),
-                    const SizedBox(height: 10),
-                  ],
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final columns = constraints.maxWidth >= 800 ? 2 : 1;
+                      const spacing = 12.0;
+                      final cardWidth =
+                          (constraints.maxWidth - ((columns - 1) * spacing)) /
+                          columns;
+
+                      return Wrap(
+                        spacing: spacing,
+                        runSpacing: spacing,
+                        children: [
+                          for (final order in orders)
+                            SizedBox(
+                              width: cardWidth,
+                              child: _OrderCard(token: token, order: order),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 24),
                 ],
               );
             },
           );
         },
+      ),
+    );
+  }
+}
+
+class _OrdersHero extends StatelessWidget {
+  const _OrdersHero({required this.orderCount});
+
+  final int orderCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: EdgeInsets.all(context.isCompact ? 16 : 20),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(15),
+            ),
+            child: Icon(Icons.receipt_long_outlined, color: scheme.onPrimary),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Your orders',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: scheme.onPrimaryContainer,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '$orderCount dine-in / takeaway order${orderCount == 1 ? '' : 's'} from this QR session',
+                  style: TextStyle(color: scheme.onPrimaryContainer),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -109,62 +173,183 @@ class _OrderCard extends ConsumerWidget {
 
     return Card(
       clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
       child: InkWell(
         onTap: () => context.go('/q/$token/orders/${order.id}'),
         child: Padding(
-          padding: EdgeInsets.all(context.isCompact ? 14 : 18),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: EdgeInsets.all(context.isCompact ? 15 : 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: _statusColor(context, status),
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: Icon(_icon(status), color: scheme.onSurface),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Order $shortId',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                        _StatusPill(label: _label(status)),
-                      ],
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: _statusColor(context, status),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    const SizedBox(height: 6),
-                    items.when(
-                      loading: () => const LinearProgressIndicator(),
-                      error: (e, _) => Text('$e'),
-                      data: (values) => Text(
-                        values
-                            .map((i) => '${i.quantity}× ${i.name}')
-                            .join(' • '),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: scheme.onSurfaceVariant),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
+                    child: Icon(_icon(status), color: scheme.onSurface),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _guidance(status),
-                          style: Theme.of(context).textTheme.bodySmall,
+                          'Order $shortId',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
                         ),
-                        const Spacer(),
-                        const Icon(Icons.chevron_right, size: 20),
+                        const SizedBox(height: 3),
+                        Row(
+                          children: [
+                            Icon(
+                              order.source == OrderSource.takeaway
+                                  ? Icons.takeout_dining_outlined
+                                  : Icons.table_restaurant_outlined,
+                              size: 15,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                order.source == OrderSource.takeaway
+                                    ? 'Takeaway #${(order.takeawayNumber ?? 0).toString().padLeft(5, '0')}'
+                                    : 'Dine-in · Table ${order.tableNumber ?? '-'}',
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (order.createdAt != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            TimeOfDay.fromDateTime(
+                              order.createdAt!,
+                            ).format(context),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
                       ],
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  _StatusPill(
+                    label: _label(status),
+                    color: _statusColor(context, status),
+                  ),
+                ],
+              ),
+              const Divider(height: 22),
+              items.when(
+                loading: () => const LinearProgressIndicator(),
+                error: (e, _) => Text('$e'),
+                data: (values) {
+                  if (values.isEmpty) {
+                    return Text(
+                      'No items found.',
+                      style: TextStyle(color: scheme.onSurfaceVariant),
+                    );
+                  }
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final value in values.take(3))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 9),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 32,
+                                child: Text(
+                                  '${value.quantity}×',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      value.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    if (value.modifiers.isNotEmpty ||
+                                        value.options.isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        [
+                                          ...value.modifiers.map(
+                                            (modifier) => modifier.name,
+                                          ),
+                                          ...value.options.map(
+                                            (option) => option.name,
+                                          ),
+                                        ].join(' • '),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (values.length > 3)
+                        Text(
+                          '+${values.length - 3} more item${values.length - 3 == 1 ? '' : 's'}',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(_icon(status), size: 17),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        _guidance(status),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, size: 20),
                   ],
                 ),
               ),
@@ -216,17 +401,52 @@ class _OrderCard extends ConsumerWidget {
 }
 
 class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.label});
+  const _StatusPill({required this.label, required this.color});
   final String label;
+  final Color color;
 
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
     decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      color: color,
       borderRadius: BorderRadius.circular(10),
     ),
-    child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+    child: Text(
+      label,
+      style: Theme.of(
+        context,
+      ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+    ),
+  );
+}
+
+class _OrdersMessageCard extends StatelessWidget {
+  const _OrdersMessageCard({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 50, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(height: 14),
+          Text(title, style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 8),
+          Text(message, textAlign: TextAlign.center),
+        ],
+      ),
+    ),
   );
 }
 
@@ -240,26 +460,37 @@ class _EmptyOrders extends StatelessWidget {
       maxWidth: 540,
       child: Card(
         child: Padding(
-          padding: const EdgeInsets.all(28),
+          padding: const EdgeInsets.all(30),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.receipt_long_outlined,
-                size: 50,
-                color: Theme.of(context).colorScheme.primary,
+              Container(
+                width: 72,
+                height: 72,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Icon(
+                  Icons.receipt_long_outlined,
+                  size: 36,
+                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Text(
                 'No orders yet',
-                style: Theme.of(context).textTheme.headlineSmall,
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 8),
               const Text(
                 'Orders placed from this QR session will appear here.',
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 20),
               FilledButton.icon(
                 onPressed: () => context.go('/q/$token'),
                 icon: const Icon(Icons.restaurant_menu),

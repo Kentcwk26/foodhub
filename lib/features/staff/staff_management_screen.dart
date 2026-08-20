@@ -231,6 +231,29 @@ class _StaffDialogState extends State<_StaffDialog> {
     super.dispose();
   }
 
+  int? get _rateCents {
+    final parsed = double.tryParse(rate.text.trim());
+    if (parsed == null || parsed < 0) return null;
+    return (parsed * 100).round();
+  }
+
+  bool get _hasValidInput =>
+      name.text.trim().isNotEmpty &&
+      RegExp(r'^\d{4}$').hasMatch(pin.text.trim()) &&
+      _rateCents != null;
+
+  bool get _hasChanges {
+    final existing = widget.existing;
+    if (existing == null) return _hasValidInput;
+    return existing.name.trim() != name.text.trim() ||
+        existing.pin != pin.text.trim() ||
+        existing.role != role ||
+        existing.active != active ||
+        existing.hourlyRateCents != _rateCents;
+  }
+
+  bool get _canSave => _hasValidInput && _hasChanges;
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(
@@ -244,6 +267,7 @@ class _StaffDialogState extends State<_StaffDialog> {
           TextField(
             controller: name,
             decoration: const InputDecoration(labelText: 'Name'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -252,6 +276,7 @@ class _StaffDialogState extends State<_StaffDialog> {
             keyboardType: TextInputType.number,
             obscureText: true,
             decoration: const InputDecoration(labelText: 'Unique 4-digit PIN'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           DropdownButtonFormField<StaffRole>(
@@ -269,6 +294,7 @@ class _StaffDialogState extends State<_StaffDialog> {
             controller: rate,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Hourly rate (MYR)'),
+            onChanged: (_) => setState(() {}),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -285,17 +311,19 @@ class _StaffDialogState extends State<_StaffDialog> {
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: () => Navigator.pop(
-          context,
-          StaffMember(
-            id: widget.existing?.id ?? '',
-            name: name.text.trim(),
-            pin: pin.text.trim(),
-            role: role,
-            active: active,
-            hourlyRateCents: ((double.tryParse(rate.text) ?? -1) * 100).round(),
-          ),
-        ),
+        onPressed: _canSave
+            ? () => Navigator.pop(
+                context,
+                StaffMember(
+                  id: widget.existing?.id ?? '',
+                  name: name.text.trim(),
+                  pin: pin.text.trim(),
+                  role: role,
+                  active: active,
+                  hourlyRateCents: _rateCents!,
+                ),
+              )
+            : null,
         child: const Text('Save'),
       ),
     ],

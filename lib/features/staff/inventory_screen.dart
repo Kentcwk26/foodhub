@@ -231,6 +231,35 @@ class _InventoryDialogState extends State<_InventoryDialog> {
     super.dispose();
   }
 
+  double? get _quantityValue => double.tryParse(quantity.text.trim());
+  double? get _thresholdValue => double.tryParse(threshold.text.trim());
+  int? get _costCents {
+    final parsed = double.tryParse(cost.text.trim());
+    if (parsed == null || parsed < 0) return null;
+    return (parsed * 100).round();
+  }
+
+  bool get _hasValidInput =>
+      name.text.trim().isNotEmpty &&
+      unit.text.trim().isNotEmpty &&
+      _quantityValue != null &&
+      _quantityValue! >= 0 &&
+      _thresholdValue != null &&
+      _thresholdValue! >= 0 &&
+      _costCents != null;
+
+  bool get _hasChanges {
+    final existing = widget.existing;
+    if (existing == null) return _hasValidInput;
+    return existing.name.trim() != name.text.trim() ||
+        existing.unit.trim() != unit.text.trim() ||
+        existing.quantity != _quantityValue ||
+        existing.lowStockThreshold != _thresholdValue ||
+        existing.costPerUnitCents != _costCents;
+  }
+
+  bool get _canSave => _hasValidInput && _hasChanges;
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(
@@ -244,29 +273,34 @@ class _InventoryDialogState extends State<_InventoryDialog> {
           TextField(
             controller: name,
             decoration: const InputDecoration(labelText: 'Name'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: unit,
             decoration: const InputDecoration(labelText: 'Unit of measure'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: quantity,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Quantity on hand'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: threshold,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Low-stock threshold'),
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: cost,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Cost per unit (MYR)'),
+            onChanged: (_) => setState(() {}),
           ),
         ],
       ),
@@ -277,18 +311,19 @@ class _InventoryDialogState extends State<_InventoryDialog> {
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: () => Navigator.pop(
-          context,
-          InventoryItem(
-            id: widget.existing?.id ?? '',
-            name: name.text.trim(),
-            unit: unit.text.trim(),
-            quantity: double.tryParse(quantity.text) ?? -1,
-            lowStockThreshold: double.tryParse(threshold.text) ?? -1,
-            costPerUnitCents: ((double.tryParse(cost.text) ?? -1) * 100)
-                .round(),
-          ),
-        ),
+        onPressed: _canSave
+            ? () => Navigator.pop(
+                context,
+                InventoryItem(
+                  id: widget.existing?.id ?? '',
+                  name: name.text.trim(),
+                  unit: unit.text.trim(),
+                  quantity: _quantityValue!,
+                  lowStockThreshold: _thresholdValue!,
+                  costPerUnitCents: _costCents!,
+                ),
+              )
+            : null,
         child: const Text('Save'),
       ),
     ],

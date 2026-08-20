@@ -8,9 +8,11 @@ import 'package:foodhub/core/constants/app_constants.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/utils/money.dart';
+import '../../data/repositories/billing_service.dart';
 import '../../domain/models/models.dart';
 import '../../providers/providers.dart';
 import 'order_builder_dialog.dart';
+import 'reservations_screen.dart';
 import 'staff_helpers.dart';
 
 String? _customerQrLink(String? token) {
@@ -51,74 +53,212 @@ String? _customerQrLink(String? token) {
 
 class TableDetailScreen extends ConsumerWidget {
   const TableDetailScreen({super.key, required this.tableId});
+
   final String tableId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tableAsync = ref.watch(tableProvider(tableId));
     final ordersAsync = ref.watch(tableOrdersProvider(tableId));
+    final takeawayOrdersAsync = ref.watch(takeawayOrdersProvider);
     final staff = ref.watch(staffSessionProvider);
     final menuAsync = ref.watch(availableMenuItemsProvider);
     final categories =
         ref.watch(menuCategoriesProvider).value ?? const <MenuCategory>[];
     final settingsAsync = ref.watch(settingsProvider);
     final reservationsAsync = ref.watch(reservationsProvider);
+    final tablesAsync = ref.watch(tablesProvider);
 
     return tableAsync.when(
       loading: () =>
           const Scaffold(body: Center(child: CircularProgressIndicator())),
       error: (e, _) => Scaffold(
-        appBar: AppBar(title: const Text('Table')),
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Back to tables',
+            onPressed: () => context.go('/tables'),
+            icon: const Icon(Icons.arrow_back),
+          ),
+          title: const Text('Table'),
+        ),
         body: Center(child: Text('$e')),
       ),
       data: (table) {
-        if (table == null)
+        if (table == null) {
           return const Scaffold(body: Center(child: Text('Table not found.')));
+        }
+
         final orders = ordersAsync.value ?? const <FoodOrder>[];
-        // Table details are an operational view. Historical paid/voided orders
-        // stay available in Transactions/Reports instead of cluttering the table.
-        final activeOrders = orders
-            .where(
-              (order) =>
-                  order.status != OrderStatus.paid &&
-                  order.status != OrderStatus.voided,
-            )
-            .toList();
+
+        // Table details are an operational view. Paid and voided orders remain
+        // available in Transactions/Reports rather than cluttering this screen.
+        final activeOrders =
+            orders
+                .where(
+                  (order) =>
+                      order.status != OrderStatus.paid &&
+                      order.status != OrderStatus.voided,
+                )
+                .toList()
+              ..sort(
+                (a, b) => (b.createdAt ?? DateTime(0)).compareTo(
+                  a.createdAt ?? DateTime(0),
+                ),
+              );
+
+        final activeTakeawayOrders =
+            (takeawayOrdersAsync.value ?? const <FoodOrder>[])
+                .where(
+                  (order) =>
+                      order.originTableId == table.id &&
+                      order.status != OrderStatus.paid &&
+                      order.status != OrderStatus.voided,
+                )
+                .toList()
+              ..sort(
+                (a, b) => (b.createdAt ?? DateTime(0)).compareTo(
+                  a.createdAt ?? DateTime(0),
+                ),
+              );
 
         final reservation = _findReservationForTable(
           table,
           reservationsAsync.value ?? const <Reservation>[],
         );
 
-        final displayStatus = activeOrders.isNotEmpty
-            ? (table.status == TableStatus.paymentPending
-                  ? 'Payment pending'
-                  : 'Occupied')
-            : reservation != null
-            ? 'Reserved'
-            : 'Available';
+        final allTables = tablesAsync.value ?? <RestaurantTable>[table];
 
-        final displayStatusIcon = activeOrders.isNotEmpty
-            ? Icons.groups_2_outlined
-            : reservation != null
-            ? Icons.event_outlined
-            : Icons.event_seat_outlined;
+        final checkoutOrders = <FoodOrder>[
+          ...activeOrders,
+          ...activeTakeawayOrders,
+        ];
 
-        final hasBlockingOrders = activeOrders.any(
+        final hasBlockingOrders = checkoutOrders.any(
           (o) => [
             OrderStatus.reviewing,
             OrderStatus.confirmed,
             OrderStatus.ready,
           ].contains(o.status),
         );
-        final hasServedUnpaidOrders = activeOrders.any(
+
+        final hasServedUnpaidOrders = checkoutOrders.any(
           (o) => o.status == OrderStatus.served,
         );
+
         final canSettle =
             staff != null &&
             settingsAsync.value != null &&
             !hasBlockingOrders &&
             hasServedUnpaidOrders;
+
+        final reservationCard = reservation == null
+            ? null
+            : _ReservationDetailsCard(
+                reservation: reservation,
+                tables: allTables,
+              );
+
+        final savedOrdersContent =
+            ordersAsync.isLoading ||
+                takeawayOrdersAsync.isLoading ||
+                activeOrders.isNotEmpty ||
+                activeTakeawayOrders.isNotEmpty
+            ? _CurrentOrderSavedOrders(
+                ordersAsync: ordersAsync,
+                activeOrders: activeOrders,
+                takeawayOrdersAsync: takeawayOrdersAsync,
+                activeTakeawayOrders: activeTakeawayOrders,
+              )
+            : null;
+
+        final savedBillContent =
+            activeOrders.isNotEmpty || activeTakeawayOrders.isNotEmpty
+            ? _CurrentOrderBillSummary(
+                dineInOrders: activeOrders,
+                takeawayOrders: activeTakeawayOrders,
+              )
+            : null;
+
+        final orderComposer =
+            menuAsync.value == null || settingsAsync.value == null
+            ? Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: menuAsync.isLoading || settingsAsync.isLoading
+                      ? const Center(child: CircularProgressIndicator())
+                      : Text(
+                          menuAsync.hasError
+                              ? 'Could not load the menu: ${menuAsync.error}'
+                              : 'Restaurant settings are unavailable.',
+                        ),
+                ),
+              )
+            : EmbeddedStaffOrderBuilder(
+                menu: menuAsync.value!,
+                categories: categories,
+                settings: settingsAsync.value!,
+                initialCustomerName: reservation?.customerName ?? '',
+                enabled: staff != null,
+                dineInEnabled: table.serviceEnabled,
+                savedOrderCount:
+                    activeOrders.length + activeTakeawayOrders.length,
+                savedOrdersContent: savedOrdersContent,
+                savedBillContent: savedBillContent,
+                checkoutEnabled: canSettle,
+                onCheckout: staff == null
+                    ? null
+                    : () => _settle(
+                        context,
+                        ref,
+                        table,
+                        staff,
+                        settingsAsync.value!,
+                        activeOrders,
+                        activeTakeawayOrders,
+                      ),
+                onSubmit: (draft) async {
+                  final currentStaff = staff;
+                  if (currentStaff == null) {
+                    throw StateError(
+                      'Sign in as staff before creating an order.',
+                    );
+                  }
+
+                  if (draft.dineInLines.isNotEmpty) {
+                    await ref
+                        .read(orderRepositoryProvider)
+                        .createStaffDineInOrder(
+                          table: table,
+                          staff: currentStaff,
+                          lines: draft.dineInLines,
+                        );
+                  }
+
+                  if (draft.takeawayLines.isNotEmpty) {
+                    await ref
+                        .read(orderRepositoryProvider)
+                        .createTakeawayOrder(
+                          staff: currentStaff,
+                          lines: draft.takeawayLines,
+                          customerName: draft.customerName,
+                          originTableId: table.id,
+                          originTableNumber: table.number,
+                        );
+                  }
+
+                  if (!context.mounted) return;
+
+                  final message = draft.isMixed
+                      ? 'Dine-in items saved and takeaway order created.'
+                      : draft.hasTakeaway
+                      ? 'Takeaway order created.'
+                      : 'Dine-in order saved.';
+
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(message)));
+                },
+              );
 
         return Scaffold(
           appBar: AppBar(
@@ -128,128 +268,122 @@ class TableDetailScreen extends ConsumerWidget {
               icon: const Icon(Icons.arrow_back),
             ),
             title: Text('Table ${table.number}'),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  StatusChip(displayStatus, icon: displayStatusIcon),
-                  StatusChip(
-                    '${table.capacity} seats',
-                    icon: Icons.chair_outlined,
-                  ),
-                  StatusChip(
-                    table.qrActive ? 'QR active' : 'QR inactive',
-                    icon: Icons.qr_code_2,
-                  ),
-                ],
-              ),
-              if (reservation != null) ...[
-                const SizedBox(height: 16),
-                _ReservationDetailsCard(reservation: reservation),
-              ],
-              const SizedBox(height: 16),
-              _QrSessionCard(table: table, staff: staff),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Orders',
-                      style: Theme.of(context).textTheme.headlineSmall,
+            actions: [
+              PopupMenuButton<_TableAction>(
+                tooltip: 'Table actions',
+                icon: const Icon(Icons.more_vert),
+                onSelected: (action) async {
+                  switch (action) {
+                    case _TableAction.qrOrdering:
+                      await _showQrOrdering(
+                        context,
+                        table: table,
+                        staff: staff,
+                      );
+                      break;
+                    case _TableAction.reserve:
+                      await showReservationForTable(
+                        context,
+                        ref,
+                        tables: allTables,
+                        table: table,
+                      );
+                      break;
+                  }
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: _TableAction.qrOrdering,
+                    child: ListTile(
+                      leading: Icon(Icons.qr_code_2),
+                      title: Text('QR ordering'),
                     ),
                   ),
-                  FilledButton.icon(
-                    onPressed: staff == null || menuAsync.value == null
-                        ? null
-                        : () async {
-                            final draft = await showStaffOrderBuilder(
-                              context,
-                              menu: menuAsync.value!,
-                              categories: categories,
-                              title:
-                                  'Add dine-in order · Table ${table.number}',
-                            );
-                            if (draft == null || !context.mounted) return;
-                            try {
-                              await ref
-                                  .read(orderRepositoryProvider)
-                                  .createStaffDineInOrder(
-                                    table: table,
-                                    staff: staff,
-                                    lines: draft.lines,
-                                  );
-                              if (context.mounted)
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Order sent to Kitchen.'),
-                                  ),
-                                );
-                            } catch (e) {
-                              await showError(context, e);
-                            }
-                          },
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add order'),
+                  PopupMenuItem(
+                    value: _TableAction.reserve,
+                    child: ListTile(
+                      leading: Icon(Icons.event_available_outlined),
+                      title: Text('Reserve this table'),
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              if (ordersAsync.isLoading) const LinearProgressIndicator(),
-              if (!ordersAsync.isLoading && activeOrders.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(20),
-                    child: Text('No active orders for this table.'),
+              const SizedBox(width: 4),
+            ],
+          ),
+          body: LayoutBuilder(
+            builder: (context, constraints) {
+              final padding = constraints.maxWidth < 600 ? 12.0 : 20.0;
+
+              return SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(padding, 16, padding, 32),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1440),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (reservationCard != null) ...[
+                          const SizedBox(height: 14),
+                          reservationCard,
+                        ],
+                        const SizedBox(height: 14),
+
+                        orderComposer,
+                      ],
+                    ),
                   ),
                 ),
-              for (final order in activeOrders) _OrderCard(order: order),
-              const SizedBox(height: 16),
-              _BillPreview(table: table, orders: activeOrders),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  if (!canSettle)
-                    Flexible(
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: Text(
-                          hasBlockingOrders
-                              ? 'Serve all active orders before settlement.'
-                              : 'A served unpaid order is required before settlement.',
-                          textAlign: TextAlign.right,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ),
-                    ),
-                  FilledButton.icon(
-                    onPressed: !canSettle
-                        ? null
-                        : () => _settle(
-                            context,
-                            ref,
-                            table,
-                            staff,
-                            settingsAsync.value!,
-                          ),
-                    icon: const Icon(Icons.point_of_sale),
-                    label: const Text('Settle Table'),
-                  ),
-                ],
-              ),
-            ],
+              );
+            },
           ),
         );
       },
+    );
+  }
+
+  Future<void> _showQrOrdering(
+    BuildContext context, {
+    required RestaurantTable table,
+    required StaffMember? staff,
+  }) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760, maxHeight: 760),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'QR ordering',
+                        style: Theme.of(dialogContext).textTheme.headlineSmall,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.pop(dialogContext),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _QrOrderingSheet(
+                  tableId: table.id,
+                  fallbackTable: table,
+                  staff: staff,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -259,12 +393,38 @@ class TableDetailScreen extends ConsumerWidget {
     RestaurantTable table,
     StaffMember staff,
     RestaurantSettings settings,
+    List<FoodOrder> dineInOrders,
+    List<FoodOrder> takeawayOrders,
   ) async {
+    var dineInSubtotalCents = 0;
+    var takeawaySubtotalCents = 0;
+
+    for (final order in dineInOrders) {
+      dineInSubtotalCents += await ref
+          .read(orderRepositoryProvider)
+          .orderSubtotalCents(order.id);
+    }
+
+    for (final order in takeawayOrders) {
+      takeawaySubtotalCents += await ref
+          .read(orderRepositoryProvider)
+          .orderSubtotalCents(order.id);
+    }
+
+    if (!context.mounted) return;
+
     final result = await showDialog<_PaymentDraft>(
       context: context,
-      builder: (_) => _PaymentDialog(settings: settings),
+      barrierDismissible: false,
+      builder: (_) => _PaymentDialog(
+        settings: settings,
+        dineInSubtotalCents: dineInSubtotalCents,
+        takeawaySubtotalCents: takeawaySubtotalCents,
+      ),
     );
+
     if (result == null || !context.mounted) return;
+
     try {
       final tx = await ref
           .read(cashTransactionRepositoryProvider)
@@ -277,11 +437,13 @@ class TableDetailScreen extends ConsumerWidget {
             discountReason: result.reason,
             cashReceivedCents: result.cashReceived,
           );
+
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Paid ${formatMoney(tx.billing.grandTotalCents)} · Transaction ${tx.id}',
+              'Paid ${formatMoney(tx.billing.grandTotalCents)} · '
+              'Dine-in and table takeaway orders settled · Transaction ${tx.id}',
             ),
           ),
         );
@@ -292,6 +454,8 @@ class TableDetailScreen extends ConsumerWidget {
   }
 }
 
+enum _TableAction { qrOrdering, reserve }
+
 Reservation? _findReservationForTable(
   RestaurantTable table,
   List<Reservation> reservations,
@@ -300,7 +464,9 @@ Reservation? _findReservationForTable(
       reservations
           .where(
             (reservation) =>
-                reservation.status == ReservationStatus.booked &&
+                (reservation.status == ReservationStatus.booked ||
+                    reservation.status == ReservationStatus.delayed ||
+                    reservation.status == ReservationStatus.seated) &&
                 (reservation.tableId == table.id ||
                     reservation.tableNumber == table.number),
           )
@@ -311,6 +477,14 @@ Reservation? _findReservationForTable(
     return null;
   }
 
+  final seated = matches
+      .where((reservation) => reservation.status == ReservationStatus.seated)
+      .toList();
+
+  if (seated.isNotEmpty) {
+    return seated.last;
+  }
+
   final now = DateTime.now();
 
   for (final reservation in matches) {
@@ -319,167 +493,551 @@ Reservation? _findReservationForTable(
     }
   }
 
-  // Keep showing the most recent booking if staff has not yet updated
-  // its lifecycle status. This matches the Tables screen behavior.
   return matches.last;
 }
 
-class _ReservationDetailsCard extends StatelessWidget {
-  const _ReservationDetailsCard({required this.reservation});
+String _shortOrderId(String id) => id.length <= 8 ? id : id.substring(0, 8);
+
+class _ReservationDetailsCard extends ConsumerWidget {
+  const _ReservationDetailsCard({
+    required this.reservation,
+    required this.tables,
+  });
 
   final Reservation reservation;
+  final List<RestaurantTable> tables;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     final dateText = DateFormat(
-      'dd MMM yyyy • h:mm a',
-    ).format(reservation.dateTime);
+      'EEE, dd MMM yyyy • h:mm a',
+    ).format(reservation.effectiveDateTime);
+
     final guestText = reservation.guestCount == 1
         ? '1 guest'
         : '${reservation.guestCount} guests';
 
+    final customerName = reservation.customerName.trim().isEmpty
+        ? 'Reserved guest'
+        : reservation.customerName.trim();
+
+    final accent = reservation.status == ReservationStatus.seated
+        ? scheme.primary
+        : reservation.status == ReservationStatus.delayed
+        ? Colors.orange.shade800
+        : Colors.amber.shade900;
+
+    final background = Color.alphaBlend(
+      accent.withValues(alpha: 0.09),
+      scheme.surface,
+    );
+
+    final nextAction =
+        reservation.status == ReservationStatus.booked ||
+            reservation.status == ReservationStatus.delayed
+        ? (
+            status: ReservationStatus.seated,
+            icon: Icons.chair_alt_outlined,
+            label: 'Mark seated',
+          )
+        : reservation.status == ReservationStatus.seated
+        ? (
+            status: ReservationStatus.completed,
+            icon: Icons.check_circle_outline,
+            label: 'Complete',
+          )
+        : null;
+
     return Card(
-      color: Color.alphaBlend(
-        Colors.amber.withValues(alpha: 0.18),
-        scheme.surface,
-      ),
+      color: background,
       surfaceTintColor: Colors.transparent,
       child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+        padding: const EdgeInsets.all(18),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 760;
+
+            final identity = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.24),
-                    borderRadius: BorderRadius.circular(13),
-                  ),
-                  child: Icon(
-                    Icons.event_outlined,
-                    color: Colors.amber.shade900,
+                Text(
+                  'Reservation',
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Reservation',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                const SizedBox(height: 5),
+                Text(
+                  customerName,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
                 ),
-                const StatusChip('Reserved', icon: Icons.bookmark_outline),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 24,
-              runSpacing: 12,
-              children: [
-                _ReservationDetail(
-                  icon: Icons.person_outline,
-                  label: 'Customer',
-                  value: reservation.customerName.trim().isEmpty
-                      ? 'Not provided'
-                      : reservation.customerName.trim(),
-                ),
-                _ReservationDetail(
-                  icon: Icons.groups_outlined,
-                  label: 'Party size',
-                  value: guestText,
-                ),
-                _ReservationDetail(
-                  icon: Icons.calendar_month_outlined,
-                  label: 'Date & time',
-                  value: dateText,
-                ),
-                if (reservation.phone.trim().isNotEmpty)
-                  _ReservationDetail(
-                    icon: Icons.phone_outlined,
-                    label: 'Phone',
-                    value: reservation.phone.trim(),
-                  ),
-              ],
-            ),
-            if (reservation.notes.trim().isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Divider(color: scheme.outlineVariant),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.notes_outlined,
-                    size: 20,
+                const SizedBox(height: 4),
+                Text(
+                  '$guestText • $dateText'
+                  '${reservation.delayMinutes > 0 ? ' • +${reservation.delayMinutes} min' : ''}',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      reservation.notes.trim(),
-                      style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ],
+            );
+
+            final actions = Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                StatusChip(
+                  reservationStatusLabel(reservation.status),
+                  icon: reservation.status == ReservationStatus.seated
+                      ? Icons.chair_alt_outlined
+                      : reservation.status == ReservationStatus.delayed
+                      ? Icons.schedule_outlined
+                      : Icons.bookmark_outline,
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => editExistingReservation(
+                    context,
+                    ref,
+                    tables: tables,
+                    reservation: reservation,
+                  ),
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  label: const Text('Edit'),
+                ),
+                if (reservation.status == ReservationStatus.booked ||
+                    reservation.status == ReservationStatus.delayed)
+                  OutlinedButton.icon(
+                    onPressed: () => updateReservationStatus(
+                      context,
+                      ref,
+                      reservation: reservation,
+                      status: ReservationStatus.delayed,
+                    ),
+                    icon: const Icon(Icons.schedule_outlined, size: 18),
+                    label: Text(
+                      reservation.status == ReservationStatus.delayed
+                          ? 'Change delay'
+                          : 'Delay',
                     ),
                   ),
+                if (nextAction != null)
+                  FilledButton.tonalIcon(
+                    onPressed: () => updateReservationStatus(
+                      context,
+                      ref,
+                      reservation: reservation,
+                      status: nextAction.status,
+                    ),
+                    icon: Icon(nextAction.icon, size: 18),
+                    label: Text(nextAction.label),
+                  ),
+                PopupMenuButton<ReservationStatus>(
+                  tooltip: 'Change reservation status',
+                  onSelected: (status) => updateReservationStatus(
+                    context,
+                    ref,
+                    reservation: reservation,
+                    status: status,
+                  ),
+                  itemBuilder: (context) => [
+                    for (final status in ReservationStatus.values)
+                      PopupMenuItem(
+                        value: status,
+                        enabled: status != reservation.status,
+                        child: Row(
+                          children: [
+                            if (status == reservation.status)
+                              const Icon(Icons.check, size: 18)
+                            else
+                              const SizedBox(width: 18),
+                            const SizedBox(width: 8),
+                            Text(reservationStatusLabel(status)),
+                          ],
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: scheme.outlineVariant),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.more_horiz),
+                  ),
+                ),
+              ],
+            );
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (compact) ...[
+                  identity,
+                  const SizedBox(height: 14),
+                  actions,
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: identity),
+                      const SizedBox(width: 18),
+                      actions,
+                    ],
+                  ),
+                if (reservation.phone.trim().isNotEmpty ||
+                    reservation.notes.trim().isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Divider(color: scheme.outlineVariant),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 22,
+                    runSpacing: 10,
+                    children: [
+                      if (reservation.phone.trim().isNotEmpty)
+                        _InlineInfo(
+                          icon: Icons.phone_outlined,
+                          text: reservation.phone.trim(),
+                        ),
+                      if (reservation.notes.trim().isNotEmpty)
+                        _InlineInfo(
+                          icon: Icons.notes_outlined,
+                          text: reservation.notes.trim(),
+                          flexible: true,
+                        ),
+                    ],
+                  ),
                 ],
-              ),
-            ],
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
   }
 }
 
-class _ReservationDetail extends StatelessWidget {
-  const _ReservationDetail({
+class _InlineInfo extends StatelessWidget {
+  const _InlineInfo({
     required this.icon,
-    required this.label,
-    required this.value,
+    required this.text,
+    this.flexible = false,
   });
 
   final IconData icon;
-  final String label;
-  final String value;
+  final String text;
+  final bool flexible;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
-    return SizedBox(
-      width: 240,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 9),
+    final content = Row(
+      mainAxisSize: flexible ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18, color: scheme.onSurfaceVariant),
+        const SizedBox(width: 8),
+        if (flexible)
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+            child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
+          )
+        else
+          Text(text),
+      ],
+    );
+
+    if (!flexible) return content;
+
+    return SizedBox(width: 520, child: content);
+  }
+}
+
+class _CurrentOrderSavedOrders extends StatelessWidget {
+  const _CurrentOrderSavedOrders({
+    required this.ordersAsync,
+    required this.activeOrders,
+    required this.takeawayOrdersAsync,
+    required this.activeTakeawayOrders,
+  });
+
+  final AsyncValue<List<FoodOrder>> ordersAsync;
+  final List<FoodOrder> activeOrders;
+  final AsyncValue<List<FoodOrder>> takeawayOrdersAsync;
+  final List<FoodOrder> activeTakeawayOrders;
+
+  @override
+  Widget build(BuildContext context) {
+    final loading = ordersAsync.isLoading || takeawayOrdersAsync.isLoading;
+    final hasDineIn = activeOrders.isNotEmpty;
+    final hasTakeaway = activeTakeawayOrders.isNotEmpty;
+
+    if (loading && !hasDineIn && !hasTakeaway) {
+      return const LinearProgressIndicator();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (loading) ...[
+          const LinearProgressIndicator(),
+          const SizedBox(height: 8),
+        ],
+        if (hasDineIn) ...[
+          Text(
+            'Dine-in',
+            style: Theme.of(
+              context,
+            ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < activeOrders.length; i++) ...[
+            _CurrentOrderSavedOrder(order: activeOrders[i]),
+            if (i != activeOrders.length - 1) const SizedBox(height: 8),
+          ],
+        ],
+        if (hasDineIn && hasTakeaway) const SizedBox(height: 12),
+        if (hasTakeaway) ...[
+          Text(
+            'Takeaway from this table',
+            style: Theme.of(
+              context,
+            ).textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < activeTakeawayOrders.length; i++) ...[
+            _CurrentOrderSavedOrder(order: activeTakeawayOrders[i]),
+            if (i != activeTakeawayOrders.length - 1) const SizedBox(height: 8),
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+class _CurrentOrderSavedOrder extends ConsumerWidget {
+  const _CurrentOrderSavedOrder({required this.order});
+
+  final FoodOrder order;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final itemsAsync = ref.watch(orderItemsProvider(order.id));
+    final effective = order.effectiveStatus();
+    final isTakeaway = order.source == OrderSource.takeaway;
+    final displayNumber = isTakeaway && order.takeawayNumber != null
+        ? order.takeawayNumber!.toString().padLeft(5, '0')
+        : _shortOrderId(order.id);
+
+    final orderedBy = order.source == OrderSource.customer
+        ? 'Customer'
+        : 'Staff · ${order.staffName?.trim().isNotEmpty == true ? order.staffName!.trim() : 'Unknown'}';
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  isTakeaway
+                      ? 'Takeaway #$displayNumber'
+                      : 'Order #$displayNumber',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  value,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
+              ),
+              StatusChip(prettyEnum(effective)),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            orderedBy,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 6),
+          itemsAsync.when(
+            loading: () => const LinearProgressIndicator(),
+            error: (e, _) => Text('$e'),
+            data: (items) => OrderItemsView(items: items, compact: true),
           ),
         ],
       ),
     );
+  }
+}
+
+class _CurrentOrderBillSummary extends ConsumerWidget {
+  const _CurrentOrderBillSummary({
+    required this.dineInOrders,
+    required this.takeawayOrders,
+  });
+
+  final List<FoodOrder> dineInOrders;
+  final List<FoodOrder> takeawayOrders;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return FutureBuilder<({int dineIn, int takeaway})>(
+      future: _subtotals(ref),
+      builder: (context, snapshot) {
+        final subtotals = snapshot.data ?? (dineIn: 0, takeaway: 0);
+        final settings =
+            ref.watch(settingsProvider).value ?? const RestaurantSettings();
+        final billingService = ref.read(billingServiceProvider);
+
+        final dineInEstimate = billingService.calculate(
+          subtotalCents: subtotals.dineIn,
+          settings: settings,
+          takeaway: false,
+        );
+
+        final takeawayEstimate = billingService.calculate(
+          subtotalCents: subtotals.takeaway,
+          settings: settings,
+          takeaway: true,
+        );
+
+        final combinedTotal =
+            dineInEstimate.grandTotalCents + takeawayEstimate.grandTotalCents;
+
+        Widget row(String label, int cents, {bool total = false}) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: total
+                        ? const TextStyle(fontWeight: FontWeight.w800)
+                        : null,
+                  ),
+                ),
+                Text(
+                  formatMoney(cents),
+                  style: total
+                      ? Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        )
+                      : null,
+                ),
+              ],
+            ),
+          );
+        }
+
+        Widget section({
+          required BillingSnapshot estimate,
+          required bool takeaway,
+        }) {
+          final showServiceCharge =
+              !takeaway &&
+              (estimate.serviceChargeCents != 0 ||
+                  (settings.serviceChargeEnabled &&
+                      settings.serviceChargeDineIn));
+          final showServiceTax =
+              settings.serviceTaxEnabled || estimate.serviceTaxCents != 0;
+          final showTakeawayCharge =
+              takeaway &&
+              (settings.takeawayChargeEnabled ||
+                  estimate.takeawayChargeCents != 0);
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (showServiceCharge)
+                row('Service charge', estimate.serviceChargeCents),
+              if (showServiceTax) row('Service tax', estimate.serviceTaxCents),
+              if (showTakeawayCharge)
+                row('Takeaway fee', estimate.takeawayChargeCents),
+            ],
+          );
+        }
+
+        final dineInHasCharges =
+            dineInOrders.isNotEmpty &&
+            (dineInEstimate.serviceChargeCents != 0 ||
+                (settings.serviceChargeEnabled &&
+                    settings.serviceChargeDineIn) ||
+                settings.serviceTaxEnabled ||
+                dineInEstimate.serviceTaxCents != 0);
+
+        final takeawayHasCharges =
+            takeawayOrders.isNotEmpty &&
+            (settings.serviceTaxEnabled ||
+                takeawayEstimate.serviceTaxCents != 0 ||
+                settings.takeawayChargeEnabled ||
+                takeawayEstimate.takeawayChargeCents != 0);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (dineInHasCharges)
+              section(estimate: dineInEstimate, takeaway: false),
+            if (takeawayHasCharges)
+              section(estimate: takeawayEstimate, takeaway: true),
+            if (dineInHasCharges || takeawayHasCharges)
+              const SizedBox(height: 22),
+            row('Total', combinedTotal, total: true),
+            if (snapshot.connectionState == ConnectionState.waiting) ...[
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Future<({int dineIn, int takeaway})> _subtotals(WidgetRef ref) async {
+    var dineIn = 0;
+    var takeaway = 0;
+
+    for (final order in dineInOrders) {
+      dineIn += await ref
+          .read(orderRepositoryProvider)
+          .orderSubtotalCents(order.id);
+    }
+
+    for (final order in takeawayOrders) {
+      takeaway += await ref
+          .read(orderRepositoryProvider)
+          .orderSubtotalCents(order.id);
+    }
+
+    return (dineIn: dineIn, takeaway: takeaway);
+  }
+}
+
+class _QrOrderingSheet extends ConsumerWidget {
+  const _QrOrderingSheet({
+    required this.tableId,
+    required this.fallbackTable,
+    required this.staff,
+  });
+
+  final String tableId;
+  final RestaurantTable fallbackTable;
+  final StaffMember? staff;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final liveTable = ref.watch(tableProvider(tableId)).value ?? fallbackTable;
+    return _QrSessionCard(table: liveTable, staff: staff);
   }
 }
 
@@ -503,23 +1061,24 @@ class _QrSessionCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('QR ordering', style: Theme.of(context).textTheme.titleLarge),
+
+            const SizedBox(height: 5),
+
             Text(
-              'Customer QR Ordering',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-
-            const SizedBox(height: 6),
-
-            const Text(
-              'Start one table-specific session. The token is reused while '
-              'it remains active and is closed after dine-in settlement.',
+              hasActiveSession
+                  ? 'Customer self-ordering is active for this table.'
+                  : 'Optional for customer self-ordering. Staff can add orders without QR.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
 
             const SizedBox(height: 12),
 
             if (!hasActiveSession)
               FilledButton.icon(
-                onPressed: staff == null
+                onPressed: staff == null || !table.serviceEnabled
                     ? null
                     : () async {
                         try {
@@ -603,137 +1162,6 @@ class _QrSessionCard extends ConsumerWidget {
   }
 }
 
-class _OrderCard extends ConsumerWidget {
-  const _OrderCard({required this.order});
-  final FoodOrder order;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final itemsAsync = ref.watch(orderItemsProvider(order.id));
-    final effective = order.effectiveStatus();
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Order ${order.id.length <= 8 ? order.id : order.id.substring(0, 8)}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-                StatusChip(prettyEnum(effective)),
-              ],
-            ),
-            Text(
-              'Source: ${prettyEnum(order.source)}${order.staffName == null ? '' : ' · ${order.staffName}'}',
-            ),
-            if (order.isReviewOpen())
-              const Text('Customer review window still active.'),
-            const SizedBox(height: 8),
-            itemsAsync.when(
-              loading: () => const LinearProgressIndicator(),
-              error: (e, _) => Text('$e'),
-              data: (items) => OrderItemsView(items: items),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _BillPreview extends ConsumerWidget {
-  const _BillPreview({required this.table, required this.orders});
-  final RestaurantTable table;
-  final List<FoodOrder> orders;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final relevant = orders
-        .where(
-          (o) => o.status != OrderStatus.paid && o.status != OrderStatus.voided,
-        )
-        .toList();
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: FutureBuilder<int>(
-          future: _subtotal(ref, relevant),
-          builder: (context, snapshot) {
-            final subtotal = snapshot.data ?? 0;
-            final settings =
-                ref.watch(settingsProvider).value ?? const RestaurantSettings();
-            final estimate = ref
-                .read(billingServiceProvider)
-                .calculate(
-                  subtotalCents: subtotal,
-                  settings: settings,
-                  takeaway: false,
-                );
-            final reviewing = relevant.where((o) => o.isReviewOpen()).length;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Bill Preview',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                Text(
-                  '${relevant.length} active/unpaid order(s) · $reviewing still in customer review',
-                ),
-                const Divider(),
-                _moneyRow('Subtotal', estimate.subtotalCents),
-                _moneyRow('Service charge', estimate.serviceChargeCents),
-                _moneyRow('Service tax', estimate.serviceTaxCents),
-                _moneyRow('Rounding', estimate.roundingCents),
-                const Divider(),
-                _moneyRow(
-                  'Estimated total',
-                  estimate.grandTotalCents,
-                  bold: true,
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Future<int> _subtotal(WidgetRef ref, List<FoodOrder> values) async {
-    var total = 0;
-    for (final order in values) {
-      total += await ref
-          .read(orderRepositoryProvider)
-          .orderSubtotalCents(order.id);
-    }
-    return total;
-  }
-
-  Widget _moneyRow(String label, int cents, {bool bold = false}) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 2),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            label,
-            style: bold ? const TextStyle(fontWeight: FontWeight.bold) : null,
-          ),
-        ),
-        Text(
-          formatMoney(cents),
-          style: bold ? const TextStyle(fontWeight: FontWeight.bold) : null,
-        ),
-      ],
-    ),
-  );
-}
-
 class _PaymentDraft {
   const _PaymentDraft({
     required this.method,
@@ -748,8 +1176,15 @@ class _PaymentDraft {
 }
 
 class _PaymentDialog extends StatefulWidget {
-  const _PaymentDialog({required this.settings});
+  const _PaymentDialog({
+    required this.settings,
+    required this.dineInSubtotalCents,
+    required this.takeawaySubtotalCents,
+  });
+
   final RestaurantSettings settings;
+  final int dineInSubtotalCents;
+  final int takeawaySubtotalCents;
 
   @override
   State<_PaymentDialog> createState() => _PaymentDialogState();
@@ -761,6 +1196,108 @@ class _PaymentDialogState extends State<_PaymentDialog> {
   final reason = TextEditingController();
   final cash = TextEditingController();
 
+  BillingSnapshot _billing({
+    required int subtotalCents,
+    required bool takeaway,
+    required int discountPercent,
+  }) {
+    // Avoid adding a takeaway fee when there is no takeaway subtotal in this
+    // checkout. This mirrors the settlement repository, which only calculates
+    // a takeaway bill when takeaway orders actually exist.
+    if (subtotalCents <= 0) {
+      return BillingSnapshot(
+        subtotalCents: 0,
+        discountPercent: discountPercent,
+        discountCents: 0,
+        serviceChargeCents: 0,
+        serviceTaxCents: 0,
+        takeawayChargeCents: 0,
+        roundingCents: 0,
+        grandTotalCents: 0,
+      );
+    }
+
+    return const BillingService().calculate(
+      subtotalCents: subtotalCents,
+      settings: widget.settings,
+      takeaway: takeaway,
+      discountPercent: discountPercent,
+      discountReason: 'Payment preview',
+    );
+  }
+
+  BillingSnapshot get _originalDineIn => _billing(
+    subtotalCents: widget.dineInSubtotalCents,
+    takeaway: false,
+    discountPercent: 0,
+  );
+
+  BillingSnapshot get _originalTakeaway => _billing(
+    subtotalCents: widget.takeawaySubtotalCents,
+    takeaway: true,
+    discountPercent: 0,
+  );
+
+  BillingSnapshot get _discountedDineIn => _billing(
+    subtotalCents: widget.dineInSubtotalCents,
+    takeaway: false,
+    discountPercent: discount,
+  );
+
+  BillingSnapshot get _discountedTakeaway => _billing(
+    subtotalCents: widget.takeawaySubtotalCents,
+    takeaway: true,
+    discountPercent: discount,
+  );
+
+  int get _originalTotalCents =>
+      _originalDineIn.grandTotalCents + _originalTakeaway.grandTotalCents;
+
+  int get _finalTotalCents =>
+      _discountedDineIn.grandTotalCents + _discountedTakeaway.grandTotalCents;
+
+  int get _foodDiscountCents =>
+      _discountedDineIn.discountCents + _discountedTakeaway.discountCents;
+
+  int? get _cashReceivedCents {
+    final value = double.tryParse(cash.text.trim());
+    if (value == null || value < 0) return null;
+    return (value * 100).round();
+  }
+
+  bool get _requiresDiscountReason =>
+      discount > 0 &&
+      discount >= widget.settings.discountReasonThresholdPercent;
+
+  bool get _cashIsValid {
+    if (method != PaymentMethod.cash || _finalTotalCents <= 0) return true;
+    final received = _cashReceivedCents;
+    return received != null && received >= _finalTotalCents;
+  }
+
+  List<int> _quickCashAmounts(int dueCents) {
+    if (dueCents <= 0) return const <int>[];
+
+    int ceilTo(int increment) {
+      return ((dueCents + increment - 1) ~/ increment) * increment;
+    }
+
+    final candidates = <int>{
+      dueCents,
+      ceilTo(100),
+      ceilTo(500),
+      ceilTo(1000),
+      ceilTo(5000),
+    }.toList()..sort();
+
+    return candidates.take(4).toList();
+  }
+
+  void _setCashAmount(int cents) {
+    cash.text = (cents / 100).toStringAsFixed(2);
+    setState(() {});
+  }
+
   @override
   void dispose() {
     reason.dispose();
@@ -769,89 +1306,430 @@ class _PaymentDialogState extends State<_PaymentDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Settle table'),
-    content: SizedBox(
-      width: 420,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DropdownButtonFormField<PaymentMethod>(
-            initialValue: method,
-            decoration: const InputDecoration(labelText: 'Payment method'),
-            items: PaymentMethod.values
-                .map(
-                  (v) => DropdownMenuItem(value: v, child: Text(prettyEnum(v))),
-                )
-                .toList(),
-            onChanged: (v) => setState(() => method = v ?? method),
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final originalTotal = _originalTotalCents;
+    final finalTotal = _finalTotalCents;
+    final cashReceived = _cashReceivedCents;
+    final changeCents = cashReceived == null ? null : cashReceived - finalTotal;
+    final quickAmounts = _quickCashAmounts(finalTotal);
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      Icons.point_of_sale_outlined,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Checkout',
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          'Review the final amount and collect payment.',
+                          style: TextStyle(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+
+              // Total / discount summary.
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _PaymentAmountRow(
+                      label: 'Original total',
+                      cents: originalTotal,
+                    ),
+                    if (discount > 0) ...[
+                      const SizedBox(height: 6),
+                      _PaymentAmountRow(
+                        label: 'Food discount ($discount%)',
+                        cents: -_foodDiscountCents,
+                        valueColor: scheme.primary,
+                      ),
+                    ],
+                    const Divider(height: 22),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Price after discount',
+                            style: TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        Text(
+                          formatMoney(finalTotal),
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w900),
+                        ),
+                      ],
+                    ),
+                    if (discount > 0 && originalTotal > finalTotal) ...[
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          'Total savings ${formatMoney(originalTotal - finalTotal)}',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              Text(
+                'Discount',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final value in const [0, 10, 50, 100])
+                    ChoiceChip(
+                      label: Text(value == 0 ? 'No discount' : '$value%'),
+                      selected: discount == value,
+                      onSelected: (_) {
+                        setState(() {
+                          discount = value;
+                          if (!_requiresDiscountReason) {
+                            reason.clear();
+                          }
+                          if (method == PaymentMethod.cash) {
+                            cash.clear();
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+              if (_requiresDiscountReason) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reason,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.edit_note_outlined),
+                    labelText: 'Discount reason',
+                    hintText: 'Required for this discount',
+                  ),
+                ),
+              ],
+              const SizedBox(height: 20),
+
+              Text(
+                'Payment method',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<PaymentMethod>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: PaymentMethod.cash,
+                    icon: Icon(Icons.payments_outlined),
+                    label: Text('Cash'),
+                  ),
+                  ButtonSegment(
+                    value: PaymentMethod.card,
+                    icon: Icon(Icons.credit_card_outlined),
+                    label: Text('Card'),
+                  ),
+                ],
+                selected: {method},
+                onSelectionChanged: (selection) {
+                  setState(() {
+                    method = selection.first;
+                    if (method != PaymentMethod.cash) {
+                      cash.clear();
+                    }
+                  });
+                },
+              ),
+
+              if (method == PaymentMethod.cash && finalTotal > 0) ...[
+                const SizedBox(height: 18),
+                Text(
+                  'Cash received',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Choose the exact amount or a nearby rounded amount.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (var index = 0; index < quickAmounts.length; index++)
+                      ActionChip(
+                        avatar: Icon(
+                          index == 0
+                              ? Icons.check_circle_outline
+                              : Icons.payments_outlined,
+                          size: 17,
+                        ),
+                        label: Text(
+                          index == 0
+                              ? 'Exact ${formatMoney(quickAmounts[index])}'
+                              : formatMoney(quickAmounts[index]),
+                        ),
+                        onPressed: () => _setCashAmount(quickAmounts[index]),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: cash,
+                  onChanged: (_) => setState(() {}),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    prefixText: 'RM ',
+                    labelText: 'Other cash amount',
+                    hintText: '0.00',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 160),
+                  child: cashReceived == null
+                      ? Container(
+                          key: const ValueKey('cash-helper'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            'Select a quick amount or enter the cash received.',
+                          ),
+                        )
+                      : changeCents! < 0
+                      ? Container(
+                          key: const ValueKey('cash-short'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.errorContainer,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                color: scheme.onErrorContainer,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Still short ${formatMoney(-changeCents)}',
+                                  style: TextStyle(
+                                    color: scheme.onErrorContainer,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Container(
+                          key: const ValueKey('cash-change'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                changeCents == 0
+                                    ? Icons.check_circle_outline
+                                    : Icons.currency_exchange_outlined,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  changeCents == 0
+                                      ? 'Exact amount — no change required.'
+                                      : 'Change to customer: ${formatMoney(changeCents)}',
+                                  style: TextStyle(
+                                    color: scheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                ),
+              ],
+
+              if (finalTotal == 0) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    'Nothing to collect after discount.',
+                    style: TextStyle(
+                      color: scheme.onPrimaryContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 22),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: !_cashIsValid
+                          ? null
+                          : () {
+                              if (_requiresDiscountReason &&
+                                  reason.text.trim().isEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Enter a reason for this discount.',
+                                    ),
+                                  ),
+                                );
+                                return;
+                              }
+
+                              Navigator.pop(
+                                context,
+                                _PaymentDraft(
+                                  method: method,
+                                  discount: discount,
+                                  reason: reason.text.trim().isEmpty
+                                      ? null
+                                      : reason.text.trim(),
+                                  cashReceived: method == PaymentMethod.cash
+                                      ? _cashReceivedCents
+                                      : null,
+                                ),
+                              );
+                            },
+                      icon: Icon(
+                        method == PaymentMethod.cash
+                            ? Icons.payments_outlined
+                            : Icons.credit_card_outlined,
+                      ),
+                      label: Text(
+                        finalTotal == 0
+                            ? 'Complete'
+                            : method == PaymentMethod.cash
+                            ? 'Pay ${formatMoney(finalTotal)}'
+                            : 'Charge ${formatMoney(finalTotal)}',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<int>(
-            initialValue: discount,
-            decoration: const InputDecoration(labelText: 'Discount'),
-            items: const [0, 10, 50, 100]
-                .map((v) => DropdownMenuItem(value: v, child: Text('$v%')))
-                .toList(),
-            onChanged: (v) => setState(() => discount = v ?? 0),
-          ),
-          if (discount >= widget.settings.discountReasonThresholdPercent &&
-              discount > 0) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: reason,
-              decoration: const InputDecoration(
-                labelText: 'Discount reason (required)',
-              ),
-            ),
-          ],
-          if (method == PaymentMethod.cash) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: cash,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Cash received (MYR)',
-              ),
-            ),
-          ],
-        ],
+        ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (discount >= widget.settings.discountReasonThresholdPercent &&
-              discount > 0 &&
-              reason.text.trim().isEmpty) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('A discount reason is required.')),
-            );
-            return;
-          }
-          final cashCents = method == PaymentMethod.cash
-              ? ((double.tryParse(cash.text) ?? -1) * 100).round()
-              : null;
-          Navigator.pop(
-            context,
-            _PaymentDraft(
-              method: method,
-              discount: discount,
-              reason: reason.text.trim().isEmpty ? null : reason.text.trim(),
-              cashReceived: cashCents,
-            ),
-          );
-        },
-        child: const Text('Pay'),
-      ),
-    ],
-  );
+    );
+  }
+}
+
+class _PaymentAmountRow extends StatelessWidget {
+  const _PaymentAmountRow({
+    required this.label,
+    required this.cents,
+    this.valueColor,
+  });
+
+  final String label;
+  final int cents;
+  final Color? valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(child: Text(label)),
+        Text(
+          cents < 0 ? '-${formatMoney(-cents)}' : formatMoney(cents),
+          style: TextStyle(color: valueColor, fontWeight: FontWeight.w700),
+        ),
+      ],
+    );
+  }
 }
 
 class _QrConfigurationRequired extends ConsumerWidget {

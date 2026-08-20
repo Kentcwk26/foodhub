@@ -96,10 +96,6 @@ class _StaffShellState extends ConsumerState<StaffShell> {
     final isTableDetail = path.startsWith('/tables/');
     final baseTheme = Theme.of(context);
 
-    // The routed staff pages already own their AppBars. The ShellRoute owns the
-    // navigation drawer and overlays one drawer button into that AppBar area.
-    // A local title spacing keeps page titles clear of the overlaid button
-    // without changing customer-facing screens.
     final staffTheme = baseTheme.copyWith(
       appBarTheme: baseTheme.appBarTheme.copyWith(
         titleSpacing: isTableDetail ? 8 : 64,

@@ -36,11 +36,12 @@ class BillingService {
       );
     }
 
+    // FoodHub takeaway pricing never adds a service charge. Takeaway orders
+    // can still include the configured service tax and takeaway fee.
     final appliesServiceCharge =
+        !takeaway &&
         settings.serviceChargeEnabled &&
-        (takeaway
-            ? settings.serviceChargeTakeaway
-            : settings.serviceChargeDineIn);
+        settings.serviceChargeDineIn;
     final serviceChargeCents = appliesServiceCharge
         ? (discountedSubtotal * settings.serviceChargePercent / 100).round()
         : 0;
