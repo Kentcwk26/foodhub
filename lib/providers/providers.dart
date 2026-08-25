@@ -218,6 +218,24 @@ final reservationsProvider = StreamProvider<List<Reservation>>(
 final inventoryProvider = StreamProvider<List<InventoryItem>>(
   (ref) => ref.watch(operationsRepositoryProvider).watchInventory(),
 );
+final suppliersProvider = StreamProvider<List<Supplier>>(
+  (ref) => ref.watch(operationsRepositoryProvider).watchSuppliers(),
+);
+final inventoryMovementsProvider = StreamProvider<List<InventoryMovement>>(
+  (ref) => ref.watch(operationsRepositoryProvider).watchInventoryMovements(),
+);
+final purchaseOrdersProvider = StreamProvider<List<PurchaseOrder>>(
+  (ref) => ref.watch(operationsRepositoryProvider).watchPurchaseOrders(),
+);
+final expensesProvider = StreamProvider<List<ExpenseRecord>>(
+  (ref) => ref.watch(operationsRepositoryProvider).watchExpenses(),
+);
+final wasteRecordsProvider = StreamProvider<List<WasteRecord>>(
+  (ref) => ref.watch(operationsRepositoryProvider).watchWasteRecords(),
+);
+final cashDrawerSessionsProvider = StreamProvider<List<CashDrawerSession>>(
+  (ref) => ref.watch(cashTransactionRepositoryProvider).watchDrawerSessions(),
+);
 final customersProvider = StreamProvider<List<CustomerRecord>>(
   (ref) => ref.watch(operationsRepositoryProvider).watchCustomers(),
 );

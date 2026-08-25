@@ -10,6 +10,12 @@ Map<String, dynamic> _map(Map<String, dynamic>? value) => value ?? const {};
 
 enum StaffRole { manager, cashier, waiter, kitchen }
 
+enum StaffGender { male, female, other, preferNotToSay }
+
+enum CustomerGender { male, female, other, preferNotToSay }
+
+enum EmploymentType { partTime, fullTime }
+
 enum TableStatus { available, occupied, paymentPending }
 
 enum OrderSource { customer, staff, takeaway }
@@ -21,6 +27,22 @@ enum ReservationStatus { booked, delayed, seated, completed, cancelled, noShow }
 enum PaymentMethod { cash, card }
 
 enum PayrollStatus { draft, paid }
+
+enum PurchaseOrderStatus { draft, ordered, received, cancelled }
+
+enum ExpenseCategory {
+  ingredients,
+  delivery,
+  maintenance,
+  utilities,
+  packaging,
+  cleaning,
+  other,
+}
+
+enum ExpensePaymentMethod { cashDrawer, card, bankTransfer, other }
+
+enum WasteReason { spoilage, expired, damaged, preparation, staffMeal, other }
 
 String enumName(Enum value) => value.name;
 
@@ -37,13 +59,26 @@ class StaffMember {
     required this.role,
     required this.active,
     required this.hourlyRateCents,
+    this.email = '',
+    this.contact = '',
+    this.gender = StaffGender.preferNotToSay,
+    this.employmentType = EmploymentType.partTime,
+    this.monthlySalaryCents = 0,
   });
   final String id;
   final String name;
   final String pin;
   final StaffRole role;
   final bool active;
+  final String email;
+  final String contact;
+  final StaffGender gender;
+  final EmploymentType employmentType;
   final int hourlyRateCents;
+  final int monthlySalaryCents;
+
+  bool get isPartTime => employmentType == EmploymentType.partTime;
+  bool get isFullTime => employmentType == EmploymentType.fullTime;
 
   factory StaffMember.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = _map(doc.data());
@@ -53,7 +88,20 @@ class StaffMember {
       pin: d['pin'] as String? ?? '',
       role: enumByName(StaffRole.values, d['role'], StaffRole.waiter),
       active: d['active'] as bool? ?? true,
+      email: d['email'] as String? ?? '',
+      contact: (d['contact'] as String?) ?? (d['phone'] as String?) ?? '',
+      gender: enumByName(
+        StaffGender.values,
+        d['gender'],
+        StaffGender.preferNotToSay,
+      ),
+      employmentType: enumByName(
+        EmploymentType.values,
+        d['employmentType'],
+        EmploymentType.partTime,
+      ),
       hourlyRateCents: (d['hourlyRateCents'] as num?)?.round() ?? 0,
+      monthlySalaryCents: (d['monthlySalaryCents'] as num?)?.round() ?? 0,
     );
   }
 
@@ -62,7 +110,12 @@ class StaffMember {
     'pin': pin,
     'role': role.name,
     'active': active,
+    'email': email,
+    'contact': contact,
+    'gender': gender.name,
+    'employmentType': employmentType.name,
     'hourlyRateCents': hourlyRateCents,
+    'monthlySalaryCents': monthlySalaryCents,
   };
 }
 
@@ -495,6 +548,304 @@ class Reservation {
   }
 }
 
+class InventoryMovement {
+  const InventoryMovement({
+    required this.id,
+    required this.inventoryItemId,
+    required this.itemName,
+    required this.type,
+    required this.quantity,
+    required this.reason,
+    this.unit = '',
+    required this.staffId,
+    required this.staffName,
+    required this.createdAt,
+    this.supplierId,
+    this.supplierName,
+    this.source,
+    this.referenceId,
+  });
+
+  final String id;
+  final String inventoryItemId;
+  final String itemName;
+  final String type;
+  final double quantity;
+  final String reason;
+  final String unit;
+  final String staffId;
+  final String staffName;
+  final DateTime createdAt;
+  final String? supplierId;
+  final String? supplierName;
+  final String? source;
+  final String? referenceId;
+
+  factory InventoryMovement.fromDoc(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    final d = _map(doc.data());
+    return InventoryMovement(
+      id: doc.id,
+      inventoryItemId: d['inventoryItemId'] as String? ?? '',
+      itemName: d['itemName'] as String? ?? '',
+      type: d['type'] as String? ?? '',
+      quantity: (d['quantity'] as num?)?.toDouble() ?? 0,
+      reason: d['reason'] as String? ?? '',
+      unit: d['unit'] as String? ?? '',
+      staffId: d['staffId'] as String? ?? '',
+      staffName: d['staffName'] as String? ?? '',
+      createdAt: _date(d['createdAt']) ?? DateTime.now(),
+      supplierId: d['supplierId'] as String?,
+      supplierName: d['supplierName'] as String?,
+      source: d['source'] as String?,
+      referenceId: d['referenceId'] as String?,
+    );
+  }
+}
+
+class PurchaseOrderLine {
+  const PurchaseOrderLine({
+    required this.inventoryItemId,
+    required this.itemName,
+    required this.unit,
+    required this.quantity,
+    required this.unitCostCents,
+  });
+
+  final String inventoryItemId;
+  final String itemName;
+  final String unit;
+  final double quantity;
+  final int unitCostCents;
+
+  int get lineTotalCents => (quantity * unitCostCents).round();
+
+  factory PurchaseOrderLine.fromMap(Map<String, dynamic> d) =>
+      PurchaseOrderLine(
+        inventoryItemId: d['inventoryItemId'] as String? ?? '',
+        itemName: d['itemName'] as String? ?? '',
+        unit: d['unit'] as String? ?? '',
+        quantity: (d['quantity'] as num?)?.toDouble() ?? 0,
+        unitCostCents: (d['unitCostCents'] as num?)?.round() ?? 0,
+      );
+
+  Map<String, dynamic> toMap() => {
+    'inventoryItemId': inventoryItemId,
+    'itemName': itemName,
+    'unit': unit,
+    'quantity': quantity,
+    'unitCostCents': unitCostCents,
+  };
+}
+
+class PurchaseOrder {
+  const PurchaseOrder({
+    required this.id,
+    required this.supplierId,
+    required this.supplierName,
+    required this.status,
+    required this.lines,
+    required this.createdByStaffId,
+    required this.createdByStaffName,
+    required this.createdAt,
+    this.notes = '',
+    this.orderedAt,
+    this.receivedAt,
+    this.receivedByStaffId,
+    this.receivedByStaffName,
+  });
+
+  final String id;
+  final String supplierId;
+  final String supplierName;
+  final PurchaseOrderStatus status;
+  final List<PurchaseOrderLine> lines;
+  final String notes;
+  final String createdByStaffId;
+  final String createdByStaffName;
+  final DateTime createdAt;
+  final DateTime? orderedAt;
+  final DateTime? receivedAt;
+  final String? receivedByStaffId;
+  final String? receivedByStaffName;
+
+  int get totalCents =>
+      lines.fold<int>(0, (sum, line) => sum + line.lineTotalCents);
+
+  factory PurchaseOrder.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = _map(doc.data());
+    final rawLines = d['lines'] as List? ?? const [];
+    return PurchaseOrder(
+      id: doc.id,
+      supplierId: d['supplierId'] as String? ?? '',
+      supplierName: d['supplierName'] as String? ?? '',
+      status: enumByName(
+        PurchaseOrderStatus.values,
+        d['status'],
+        PurchaseOrderStatus.draft,
+      ),
+      lines: rawLines
+          .whereType<Map>()
+          .map(
+            (line) =>
+                PurchaseOrderLine.fromMap(Map<String, dynamic>.from(line)),
+          )
+          .toList(),
+      notes: d['notes'] as String? ?? '',
+      createdByStaffId: d['createdByStaffId'] as String? ?? '',
+      createdByStaffName: d['createdByStaffName'] as String? ?? '',
+      createdAt: _date(d['createdAt']) ?? DateTime.now(),
+      orderedAt: _date(d['orderedAt']),
+      receivedAt: _date(d['receivedAt']),
+      receivedByStaffId: d['receivedByStaffId'] as String?,
+      receivedByStaffName: d['receivedByStaffName'] as String?,
+    );
+  }
+}
+
+class ExpenseRecord {
+  const ExpenseRecord({
+    required this.id,
+    required this.category,
+    required this.amountCents,
+    required this.description,
+    required this.incurredAt,
+    required this.staffId,
+    required this.staffName,
+    this.paymentMethod = ExpensePaymentMethod.other,
+    this.supplierId,
+    this.supplierName,
+    this.source,
+    this.referenceId,
+    this.cashDrawerSessionId,
+    this.cashDrawerAdjustmentId,
+  });
+
+  final String id;
+  final ExpenseCategory category;
+  final int amountCents;
+  final String description;
+  final DateTime incurredAt;
+  final String staffId;
+  final String staffName;
+  final ExpensePaymentMethod paymentMethod;
+  final String? supplierId;
+  final String? supplierName;
+  final String? source;
+  final String? referenceId;
+  final String? cashDrawerSessionId;
+  final String? cashDrawerAdjustmentId;
+
+  factory ExpenseRecord.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = _map(doc.data());
+    return ExpenseRecord(
+      id: doc.id,
+      category: enumByName(
+        ExpenseCategory.values,
+        d['category'],
+        ExpenseCategory.other,
+      ),
+      amountCents: (d['amountCents'] as num?)?.round() ?? 0,
+      description: d['description'] as String? ?? '',
+      incurredAt: _date(d['incurredAt']) ?? DateTime.now(),
+      staffId: d['staffId'] as String? ?? '',
+      staffName: d['staffName'] as String? ?? '',
+      paymentMethod: enumByName(
+        ExpensePaymentMethod.values,
+        d['paymentMethod'],
+        ExpensePaymentMethod.other,
+      ),
+      supplierId: d['supplierId'] as String?,
+      supplierName: d['supplierName'] as String?,
+      source: d['source'] as String?,
+      referenceId: d['referenceId'] as String?,
+      cashDrawerSessionId: d['cashDrawerSessionId'] as String?,
+      cashDrawerAdjustmentId: d['cashDrawerAdjustmentId'] as String?,
+    );
+  }
+}
+
+class WasteRecord {
+  const WasteRecord({
+    required this.id,
+    required this.inventoryItemId,
+    required this.itemName,
+    required this.unit,
+    required this.quantity,
+    required this.reason,
+    required this.notes,
+    required this.unitCostCents,
+    required this.staffId,
+    required this.staffName,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String inventoryItemId;
+  final String itemName;
+  final String unit;
+  final double quantity;
+  final WasteReason reason;
+  final String notes;
+  final int unitCostCents;
+  final String staffId;
+  final String staffName;
+  final DateTime createdAt;
+
+  int get totalCostCents => (quantity * unitCostCents).round();
+
+  factory WasteRecord.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = _map(doc.data());
+    return WasteRecord(
+      id: doc.id,
+      inventoryItemId: d['inventoryItemId'] as String? ?? '',
+      itemName: d['itemName'] as String? ?? '',
+      unit: d['unit'] as String? ?? '',
+      quantity: (d['quantity'] as num?)?.toDouble() ?? 0,
+      reason: enumByName(WasteReason.values, d['reason'], WasteReason.other),
+      notes: d['notes'] as String? ?? '',
+      unitCostCents: (d['unitCostCents'] as num?)?.round() ?? 0,
+      staffId: d['staffId'] as String? ?? '',
+      staffName: d['staffName'] as String? ?? '',
+      createdAt: _date(d['createdAt']) ?? DateTime.now(),
+    );
+  }
+}
+
+class Supplier {
+  const Supplier({
+    required this.id,
+    required this.name,
+    this.contactPerson = '',
+    this.phone = '',
+    this.email = '',
+    this.address = '',
+    this.notes = '',
+  });
+
+  final String id;
+  final String name;
+  final String contactPerson;
+  final String phone;
+  final String email;
+  final String address;
+  final String notes;
+
+  factory Supplier.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = _map(doc.data());
+    return Supplier(
+      id: doc.id,
+      name: d['name'] as String? ?? '',
+      contactPerson: d['contactPerson'] as String? ?? '',
+      phone: d['phone'] as String? ?? '',
+      email: d['email'] as String? ?? '',
+      address: d['address'] as String? ?? '',
+      notes: d['notes'] as String? ?? '',
+    );
+  }
+}
+
 class InventoryItem {
   const InventoryItem({
     required this.id,
@@ -503,6 +854,7 @@ class InventoryItem {
     required this.quantity,
     required this.lowStockThreshold,
     required this.costPerUnitCents,
+    this.supplierId,
   });
   final String id;
   final String name;
@@ -510,6 +862,7 @@ class InventoryItem {
   final double quantity;
   final double lowStockThreshold;
   final int costPerUnitCents;
+  final String? supplierId;
   bool get isLowStock => quantity <= lowStockThreshold;
   int get stockValueCents => (quantity * costPerUnitCents).round();
 
@@ -522,6 +875,9 @@ class InventoryItem {
       quantity: (d['quantity'] as num?)?.toDouble() ?? 0,
       lowStockThreshold: (d['lowStockThreshold'] as num?)?.toDouble() ?? 0,
       costPerUnitCents: (d['costPerUnitCents'] as num?)?.round() ?? 0,
+      supplierId: (d['supplierId'] as String?)?.trim().isNotEmpty == true
+          ? (d['supplierId'] as String).trim()
+          : null,
     );
   }
 }
@@ -537,6 +893,8 @@ class CashDrawerSession {
     this.expectedCashCents,
     this.countedCashCents,
     this.differenceCents,
+    this.closedByStaffId,
+    this.closedByStaffName,
   });
   final String id;
   final int openingFloatCents;
@@ -547,6 +905,8 @@ class CashDrawerSession {
   final int? expectedCashCents;
   final int? countedCashCents;
   final int? differenceCents;
+  final String? closedByStaffId;
+  final String? closedByStaffName;
   bool get isOpen => closedAt == null;
 
   factory CashDrawerSession.fromDoc(
@@ -563,6 +923,8 @@ class CashDrawerSession {
       expectedCashCents: (d['expectedCashCents'] as num?)?.round(),
       countedCashCents: (d['countedCashCents'] as num?)?.round(),
       differenceCents: (d['differenceCents'] as num?)?.round(),
+      closedByStaffId: d['closedByStaffId'] as String?,
+      closedByStaffName: d['closedByStaffName'] as String?,
     );
   }
 }
@@ -602,6 +964,54 @@ class BillingSnapshot {
   };
 }
 
+class ReceiptProfile {
+  const ReceiptProfile({
+    required this.restaurantName,
+    required this.phone,
+    required this.address,
+    required this.receiptFooter,
+    required this.serviceChargePercent,
+    required this.serviceTaxPercent,
+  });
+
+  final String restaurantName;
+  final String phone;
+  final String address;
+  final String receiptFooter;
+  final double serviceChargePercent;
+  final double serviceTaxPercent;
+
+  factory ReceiptProfile.fromSettings(RestaurantSettings settings) =>
+      ReceiptProfile(
+        restaurantName: settings.restaurantName,
+        phone: settings.phone,
+        address: settings.address,
+        receiptFooter: settings.receiptFooter,
+        serviceChargePercent: settings.serviceChargePercent,
+        serviceTaxPercent: settings.serviceTaxPercent,
+      );
+
+  factory ReceiptProfile.fromMap(Map<String, dynamic> data) => ReceiptProfile(
+    restaurantName: data['restaurantName'] as String? ?? 'FoodHub',
+    phone: data['phone'] as String? ?? '',
+    address: data['address'] as String? ?? '',
+    receiptFooter:
+        data['receiptFooter'] as String? ?? 'Thank you for dining with us.',
+    serviceChargePercent:
+        (data['serviceChargePercent'] as num?)?.toDouble() ?? 0,
+    serviceTaxPercent: (data['serviceTaxPercent'] as num?)?.toDouble() ?? 0,
+  );
+
+  Map<String, dynamic> toMap() => {
+    'restaurantName': restaurantName,
+    'phone': phone,
+    'address': address,
+    'receiptFooter': receiptFooter,
+    'serviceChargePercent': serviceChargePercent,
+    'serviceTaxPercent': serviceTaxPercent,
+  };
+}
+
 class TransactionRecord {
   const TransactionRecord({
     required this.id,
@@ -612,6 +1022,7 @@ class TransactionRecord {
     required this.staffId,
     required this.staffName,
     required this.createdAt,
+    this.receiptProfile,
     this.cashReceivedCents,
     this.changeCents,
     this.cashDrawerSessionId,
@@ -624,6 +1035,7 @@ class TransactionRecord {
   final String staffId;
   final String staffName;
   final DateTime createdAt;
+  final ReceiptProfile? receiptProfile;
   final int? cashReceivedCents;
   final int? changeCents;
   final String? cashDrawerSessionId;
@@ -656,6 +1068,11 @@ class TransactionRecord {
       staffId: d['staffId'] as String? ?? '',
       staffName: d['staffName'] as String? ?? '',
       createdAt: _date(d['createdAt']) ?? DateTime.now(),
+      receiptProfile: d['receiptProfile'] is Map
+          ? ReceiptProfile.fromMap(
+              Map<String, dynamic>.from(d['receiptProfile'] as Map),
+            )
+          : null,
       cashReceivedCents: (d['cashReceivedCents'] as num?)?.round(),
       changeCents: (d['changeCents'] as num?)?.round(),
       cashDrawerSessionId: d['cashDrawerSessionId'] as String?,
@@ -669,12 +1086,16 @@ class CustomerRecord {
     required this.name,
     this.phone = '',
     this.email = '',
+    this.gender = CustomerGender.preferNotToSay,
+    this.birthday,
     this.notes = '',
   });
   final String id;
   final String name;
   final String phone;
   final String email;
+  final CustomerGender gender;
+  final DateTime? birthday;
   final String notes;
   factory CustomerRecord.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = _map(doc.data());
@@ -683,6 +1104,12 @@ class CustomerRecord {
       name: d['name'] as String? ?? '',
       phone: d['phone'] as String? ?? '',
       email: d['email'] as String? ?? '',
+      gender: enumByName(
+        CustomerGender.values,
+        d['gender'],
+        CustomerGender.preferNotToSay,
+      ),
+      birthday: _date(d['birthday']),
       notes: d['notes'] as String? ?? '',
     );
   }
@@ -699,6 +1126,8 @@ class PayrollRecord {
     required this.hourlyRateCents,
     required this.grossPayCents,
     required this.status,
+    this.employmentType = EmploymentType.partTime,
+    this.monthlySalaryCents = 0,
     this.paidAt,
   });
   final String id;
@@ -708,6 +1137,8 @@ class PayrollRecord {
   final DateTime periodEnd;
   final double hoursWorked;
   final int hourlyRateCents;
+  final EmploymentType employmentType;
+  final int monthlySalaryCents;
   final int grossPayCents;
   final PayrollStatus status;
   final DateTime? paidAt;
@@ -721,6 +1152,12 @@ class PayrollRecord {
       periodEnd: _date(d['periodEnd']) ?? DateTime.now(),
       hoursWorked: (d['hoursWorked'] as num?)?.toDouble() ?? 0,
       hourlyRateCents: (d['hourlyRateCents'] as num?)?.round() ?? 0,
+      employmentType: enumByName(
+        EmploymentType.values,
+        d['employmentType'],
+        EmploymentType.partTime,
+      ),
+      monthlySalaryCents: (d['monthlySalaryCents'] as num?)?.round() ?? 0,
       grossPayCents: (d['grossPayCents'] as num?)?.round() ?? 0,
       status: enumByName(
         PayrollStatus.values,

@@ -11,6 +11,7 @@ class SettingsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
+
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: settings.when(
@@ -43,8 +44,10 @@ class _SettingsForm extends StatefulWidget {
     required this.settings,
     required this.onSave,
   });
+
   final RestaurantSettings settings;
   final Future<void> Function(RestaurantSettings) onSave;
+
   @override
   State<_SettingsForm> createState() => _SettingsFormState();
 }
@@ -70,33 +73,35 @@ class _SettingsFormState extends State<_SettingsForm> {
   @override
   void initState() {
     super.initState();
-    final s = widget.settings;
-    restaurantName = TextEditingController(text: s.restaurantName);
-    phone = TextEditingController(text: s.phone);
-    address = TextEditingController(text: s.address);
-    footer = TextEditingController(text: s.receiptFooter);
+    final settings = widget.settings;
+    restaurantName = TextEditingController(text: settings.restaurantName);
+    phone = TextEditingController(text: settings.phone);
+    address = TextEditingController(text: settings.address);
+    footer = TextEditingController(text: settings.receiptFooter);
     serviceChargePercent = TextEditingController(
-      text: '${s.serviceChargePercent}',
+      text: '${settings.serviceChargePercent}',
     );
-    serviceTaxPercent = TextEditingController(text: '${s.serviceTaxPercent}');
+    serviceTaxPercent = TextEditingController(
+      text: '${settings.serviceTaxPercent}',
+    );
     takeawayCharge = TextEditingController(
-      text: (s.takeawayChargeCents / 100).toStringAsFixed(2),
+      text: (settings.takeawayChargeCents / 100).toStringAsFixed(2),
     );
     roundingIncrement = TextEditingController(
-      text: '${s.roundingIncrementCents}',
+      text: '${settings.roundingIncrementCents}',
     );
     discountReasonThreshold = TextEditingController(
-      text: '${s.discountReasonThresholdPercent}',
+      text: '${settings.discountReasonThresholdPercent}',
     );
-    serviceChargeEnabled = s.serviceChargeEnabled;
-    serviceChargeDineIn = s.serviceChargeDineIn;
-    serviceChargeTakeaway = s.serviceChargeTakeaway;
-    serviceTaxEnabled = s.serviceTaxEnabled;
-    takeawayChargeEnabled = s.takeawayChargeEnabled;
-    roundingEnabled = s.roundingEnabled;
+    serviceChargeEnabled = settings.serviceChargeEnabled;
+    serviceChargeDineIn = settings.serviceChargeDineIn;
+    serviceChargeTakeaway = settings.serviceChargeTakeaway;
+    serviceTaxEnabled = settings.serviceTaxEnabled;
+    takeawayChargeEnabled = settings.takeawayChargeEnabled;
+    roundingEnabled = settings.roundingEnabled;
     closingTime = TimeOfDay(
-      hour: s.closingTimeMinutes ~/ 60,
-      minute: s.closingTimeMinutes % 60,
+      hour: settings.closingTimeMinutes ~/ 60,
+      minute: settings.closingTimeMinutes % 60,
     );
   }
 
@@ -152,6 +157,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     final takeaway = double.tryParse(takeawayCharge.text);
     final rounding = int.tryParse(roundingIncrement.text);
     final threshold = int.tryParse(discountReasonThreshold.text);
+
     if (serviceCharge == null ||
         serviceCharge < 0 ||
         serviceTax == null ||
@@ -172,175 +178,574 @@ class _SettingsFormState extends State<_SettingsForm> {
       _hasValidInput && !_sameSettings(widget.settings, _currentSettings);
 
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      _section(context, 'Restaurant profile', [
-        TextField(
-          controller: restaurantName,
-          decoration: const InputDecoration(labelText: 'Restaurant name'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: phone,
-          decoration: const InputDecoration(labelText: 'Phone'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: address,
-          maxLines: 2,
-          decoration: const InputDecoration(labelText: 'Address'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: footer,
-          maxLines: 2,
-          decoration: const InputDecoration(labelText: 'Receipt footer'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 10),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.schedule_outlined),
-          title: const Text('Shop closing time'),
-          subtitle: Text(closingTime.format(context)),
-          trailing: const Icon(Icons.edit_outlined),
-          onTap: () async {
-            final picked = await showTimePicker(
-              context: context,
-              initialTime: closingTime,
-            );
-            if (picked != null && mounted) {
-              setState(() => closingTime = picked);
-            }
-          },
-        ),
-      ]),
-      const SizedBox(height: 12),
-      _section(context, 'Billing rules', [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Service charge enabled'),
-          value: serviceChargeEnabled,
-          onChanged: (v) => setState(() => serviceChargeEnabled = v),
-        ),
-        TextField(
-          controller: serviceChargePercent,
-          enabled: serviceChargeEnabled,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Service charge %'),
-          onChanged: (_) => setState(() {}),
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Apply service charge to dine-in'),
-          value: serviceChargeDineIn,
-          onChanged: serviceChargeEnabled
-              ? (v) => setState(() => serviceChargeDineIn = v ?? true)
-              : null,
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Apply service charge to takeaway'),
-          value: serviceChargeTakeaway,
-          onChanged: serviceChargeEnabled
-              ? (v) => setState(() => serviceChargeTakeaway = v ?? false)
-              : null,
-        ),
-        const Divider(),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Service tax enabled'),
-          value: serviceTaxEnabled,
-          onChanged: (v) => setState(() => serviceTaxEnabled = v),
-        ),
-        TextField(
-          controller: serviceTaxPercent,
-          enabled: serviceTaxEnabled,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Service tax %'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const Divider(),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Takeaway charge enabled'),
-          value: takeawayChargeEnabled,
-          onChanged: (v) => setState(() => takeawayChargeEnabled = v),
-        ),
-        TextField(
-          controller: takeawayCharge,
-          enabled: takeawayChargeEnabled,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Takeaway charge (MYR)'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const Divider(),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Rounding enabled'),
-          value: roundingEnabled,
-          onChanged: (v) => setState(() => roundingEnabled = v),
-        ),
-        TextField(
-          controller: roundingIncrement,
-          enabled: roundingEnabled,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'Rounding increment (cents)',
-          ),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 10),
-        const Text('Discount presets: 0%, 10%, 50%, 100%'),
-        const SizedBox(height: 8),
-        TextField(
-          controller: discountReasonThreshold,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'Discount reason required from %',
-          ),
-          onChanged: (_) => setState(() {}),
-        ),
-      ]),
-      const SizedBox(height: 12),
-      _section(context, 'Workflow summary', const [
-        Text('• Customer QR orders have a five-minute review window.'),
-        Text('• Currency is MYR.'),
-        Text('• Kitchen controls Ready / Served state.'),
-        Text(
-          '• A 100% discount is complimentary and zeros added charges/rounding.',
-        ),
-      ]),
-      const SizedBox(height: 16),
-      Align(
-        alignment: Alignment.centerRight,
-        child: FilledButton.icon(
-          onPressed: _canSave ? _save : null,
-          icon: const Icon(Icons.save),
-          label: const Text('Save Settings'),
-        ),
-      ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final horizontalPadding = constraints.maxWidth < 600 ? 12.0 : 18.0;
+        final wide = constraints.maxWidth >= 920;
 
-  Widget _section(BuildContext context, String title, List<Widget> children) =>
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(title, style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              ...children,
+        final profile = _SettingsSection(
+          title: 'Restaurant Profile',
+          icon: Icons.storefront_outlined,
+          subtitle: 'Details used by FoodHub and transaction receipts.',
+          children: [
+            TextField(
+              controller: restaurantName,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.restaurant_outlined),
+                labelText: 'Restaurant name',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.phone_outlined),
+                labelText: 'Phone',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: address,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.location_on_outlined),
+                labelText: 'Address',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: footer,
+              minLines: 2,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.receipt_long_outlined),
+                labelText: 'Receipt footer',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.schedule_outlined),
+              title: const Text('Shop closing time'),
+              subtitle: Text(closingTime.format(context)),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: _pickClosingTime,
+            ),
+          ],
+        );
+
+        final charges = _SettingsSection(
+          title: 'Charges & Tax',
+          icon: Icons.calculate_outlined,
+          subtitle: 'Configure automatic charges applied during checkout.',
+          children: [
+            _SettingSwitch(
+              title: 'Service charge',
+              subtitle: serviceChargeEnabled
+                  ? 'Enabled at ${serviceChargePercent.text.trim()}%'
+                  : 'Disabled',
+              value: serviceChargeEnabled,
+              onChanged: (value) =>
+                  setState(() => serviceChargeEnabled = value),
+            ),
+            if (serviceChargeEnabled) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: serviceChargePercent,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Service charge %',
+                  suffixText: '%',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Apply to dine-in'),
+                value: serviceChargeDineIn,
+                onChanged: (value) =>
+                    setState(() => serviceChargeDineIn = value ?? true),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Apply to takeaway'),
+                value: serviceChargeTakeaway,
+                onChanged: (value) =>
+                    setState(() => serviceChargeTakeaway = value ?? false),
+              ),
             ],
+            const Divider(height: 24),
+            _SettingSwitch(
+              title: 'Service tax',
+              subtitle: serviceTaxEnabled
+                  ? 'Enabled at ${serviceTaxPercent.text.trim()}%'
+                  : 'Disabled',
+              value: serviceTaxEnabled,
+              onChanged: (value) => setState(() => serviceTaxEnabled = value),
+            ),
+            if (serviceTaxEnabled) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: serviceTaxPercent,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Service tax %',
+                  suffixText: '%',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ],
+            const Divider(height: 24),
+            _SettingSwitch(
+              title: 'Takeaway charge',
+              subtitle: takeawayChargeEnabled
+                  ? 'Fixed takeaway charge enabled'
+                  : 'Disabled',
+              value: takeawayChargeEnabled,
+              onChanged: (value) =>
+                  setState(() => takeawayChargeEnabled = value),
+            ),
+            if (takeawayChargeEnabled) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: takeawayCharge,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Takeaway charge',
+                  prefixText: 'RM ',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ],
+          ],
+        );
+
+        final settlement = _SettingsSection(
+          title: 'Rounding & Discounts',
+          icon: Icons.tune_outlined,
+          subtitle: 'Control final bill rounding and discount review rules.',
+          children: [
+            _SettingSwitch(
+              title: 'Rounding',
+              subtitle: roundingEnabled
+                  ? 'Round the final bill using the configured increment'
+                  : 'Disabled',
+              value: roundingEnabled,
+              onChanged: (value) => setState(() => roundingEnabled = value),
+            ),
+            if (roundingEnabled) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: roundingIncrement,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Rounding increment',
+                  suffixText: 'cents',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ],
+            const Divider(height: 24),
+            const Text(
+              'Discount presets',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 5),
+            const Text('0%, 10%, 50%, 100%'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: discountReasonThreshold,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Reason required from',
+                suffixText: '% discount',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+        );
+
+        final workflow = const _SettingsSection(
+          title: 'Workflow Summary',
+          icon: Icons.rule_outlined,
+          subtitle: 'Current operating rules used across FoodHub.',
+          children: [
+            _WorkflowItem(
+              icon: Icons.timer_outlined,
+              text: 'Customer QR orders have a five-minute review window.',
+            ),
+            _WorkflowItem(
+              icon: Icons.currency_exchange_outlined,
+              text: 'Currency is MYR.',
+            ),
+            _WorkflowItem(
+              icon: Icons.soup_kitchen_outlined,
+              text: 'Kitchen controls Ready / Served state.',
+            ),
+            _WorkflowItem(
+              icon: Icons.percent_outlined,
+              text:
+                  'A 100% discount is complimentary and zeros added charges/rounding.',
+            ),
+          ],
+        );
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            horizontalPadding,
+            16,
+            horizontalPadding,
+            28,
           ),
-        ),
-      );
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1280),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _SettingsOverview(
+                    restaurantName: restaurantName.text.trim(),
+                    closingTime: closingTime,
+                    serviceChargeEnabled: serviceChargeEnabled,
+                    serviceTaxEnabled: serviceTaxEnabled,
+                    takeawayChargeEnabled: takeawayChargeEnabled,
+                    roundingEnabled: roundingEnabled,
+                  ),
+                  const SizedBox(height: 16),
+                  if (wide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            children: [
+                              profile,
+                              const SizedBox(height: 12),
+                              workflow,
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              charges,
+                              const SizedBox(height: 12),
+                              settlement,
+                            ],
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    profile,
+                    const SizedBox(height: 12),
+                    charges,
+                    const SizedBox(height: 12),
+                    settlement,
+                    const SizedBox(height: 12),
+                    workflow,
+                  ],
+                  const SizedBox(height: 18),
+                  Align(
+                    alignment: wide ? Alignment.centerRight : Alignment.center,
+                    child: SizedBox(
+                      width: wide ? null : double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _canSave ? _save : null,
+                        icon: const Icon(Icons.save_outlined),
+                        label: const Text('Save Settings'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _pickClosingTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: closingTime,
+    );
+    if (picked != null && mounted) {
+      setState(() => closingTime = picked);
+    }
+  }
 
   Future<void> _save() => widget.onSave(_currentSettings);
+}
+
+class _SettingsOverview extends StatelessWidget {
+  const _SettingsOverview({
+    required this.restaurantName,
+    required this.closingTime,
+    required this.serviceChargeEnabled,
+    required this.serviceTaxEnabled,
+    required this.takeawayChargeEnabled,
+    required this.roundingEnabled,
+  });
+
+  final String restaurantName;
+  final TimeOfDay closingTime;
+  final bool serviceChargeEnabled;
+  final bool serviceTaxEnabled;
+  final bool takeawayChargeEnabled;
+  final bool roundingEnabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 760;
+
+          final title = Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(Icons.settings_outlined, color: scheme.onPrimary),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      restaurantName.isEmpty
+                          ? 'Restaurant Settings'
+                          : restaurantName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        color: scheme.onPrimaryContainer,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Closes at ${closingTime.format(context)} · MYR',
+                      style: TextStyle(color: scheme.onPrimaryContainer),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+          final badges = Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _SettingsStatusBadge(
+                label: 'Service charge',
+                enabled: serviceChargeEnabled,
+              ),
+              _SettingsStatusBadge(
+                label: 'Service tax',
+                enabled: serviceTaxEnabled,
+              ),
+              _SettingsStatusBadge(
+                label: 'Takeaway fee',
+                enabled: takeawayChargeEnabled,
+              ),
+              _SettingsStatusBadge(label: 'Rounding', enabled: roundingEnabled),
+            ],
+          );
+
+          if (compact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [title, const SizedBox(height: 14), badges],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: title),
+              const SizedBox(width: 18),
+              Flexible(child: badges),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SettingsStatusBadge extends StatelessWidget {
+  const _SettingsStatusBadge({required this.label, required this.enabled});
+
+  final String label;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: scheme.surface.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            enabled ? Icons.check_circle_outline : Icons.remove_circle_outline,
+            size: 16,
+            color: enabled ? scheme.primary : scheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 6),
+          Text('$label · ${enabled ? 'On' : 'Off'}'),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsSection extends StatelessWidget {
+  const _SettingsSection({
+    required this.title,
+    required this.icon,
+    required this.subtitle,
+    required this.children,
+  });
+
+  final String title;
+  final IconData icon;
+  final String subtitle;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, size: 20, color: scheme.onPrimaryContainer),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const Divider(height: 24),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingSwitch extends StatelessWidget {
+  const _SettingSwitch({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    title: Text(title),
+    subtitle: Text(subtitle),
+    value: value,
+    onChanged: onChanged,
+  );
+}
+
+class _WorkflowItem extends StatelessWidget {
+  const _WorkflowItem({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: scheme.primary),
+          const SizedBox(width: 9),
+          Expanded(child: Text(text)),
+        ],
+      ),
+    );
+  }
 }

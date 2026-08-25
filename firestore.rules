@@ -225,12 +225,66 @@ service cloud.firestore {
       allow read, write: if legacyStaffClient();
     }
 
+    match /suppliers/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
     match /inventoryMovements/{docId} {
       allow read, write: if legacyStaffClient();
     }
 
-    match /customers/{docId} {
+    match /purchaseOrders/{docId} {
       allow read, write: if legacyStaffClient();
+    }
+
+    match /expenses/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /wasteRecords/{docId} {
+      allow read, write: if legacyStaffClient();
+    }
+
+    match /customers/{docId} {
+      // Staff keeps its current development/demo access. Signed-in members can
+      // only read or maintain their own uid-backed customer profile. This keeps
+      // staff-only notes on other customer records private from members.
+      allow read, write: if legacyStaffClient();
+
+      allow get: if signedIn()
+        && docId == request.auth.uid;
+
+      allow create: if signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && docId == request.auth.uid
+        && request.resource.data.get('memberUid', '') == request.auth.uid
+        && request.resource.data.get('email', '') == request.auth.token.get('email', '')
+        && request.resource.data.keys().hasOnly([
+          'memberUid',
+          'name',
+          'phone',
+          'email',
+          'gender',
+          'birthday',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && docId == request.auth.uid
+        && resource.data.get('memberUid', '') == request.auth.uid
+        && request.resource.data.get('memberUid', '') == request.auth.uid
+        && request.resource.data.get('email', '') == request.auth.token.get('email', '')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name',
+          'phone',
+          'email',
+          'gender',
+          'birthday',
+          'updatedAt'
+        ]);
     }
 
     match /payrollRecords/{docId} {

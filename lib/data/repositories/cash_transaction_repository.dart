@@ -34,6 +34,13 @@ class CashTransactionRepository {
         return values;
       });
 
+  Stream<List<CashDrawerSession>> watchDrawerSessions() =>
+      _drawers.snapshots().map((snapshot) {
+        final values = snapshot.docs.map(CashDrawerSession.fromDoc).toList();
+        values.sort((a, b) => b.openedAt.compareTo(a.openedAt));
+        return values;
+      });
+
   Future<CashDrawerSession?> getOpenDrawer() async {
     final snap = await _drawers.where('closedAt', isNull: true).limit(1).get();
     return snap.docs.isEmpty
@@ -84,6 +91,7 @@ class CashTransactionRepository {
       'reason': reason.trim(),
       'staffId': staff.id,
       'staffName': staff.name,
+      'source': 'manual',
       'createdAt': FieldValue.serverTimestamp(),
     });
   }
@@ -307,6 +315,7 @@ class CashTransactionRepository {
       'tableNumber': table.number,
       'staffId': staff.id,
       'staffName': staff.name,
+      'receiptProfile': ReceiptProfile.fromSettings(settings).toMap(),
       'cashReceivedCents': cashReceivedCents,
       'changeCents': changeCents,
       'cashDrawerSessionId': drawer?.id,
@@ -427,6 +436,7 @@ class CashTransactionRepository {
       'billing': billing.toMap(),
       'staffId': staff.id,
       'staffName': staff.name,
+      'receiptProfile': ReceiptProfile.fromSettings(settings).toMap(),
       'cashReceivedCents': cashReceivedCents,
       'changeCents': changeCents,
       'cashDrawerSessionId': drawer?.id,

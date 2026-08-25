@@ -44,6 +44,18 @@ class StaffShell extends ConsumerStatefulWidget {
           group: 'Operations',
         ),
         (
+          path: '/expenses',
+          label: 'Expenses',
+          icon: Icons.account_balance_wallet_outlined,
+          group: 'Operations',
+        ),
+        (
+          path: '/shift-closing',
+          label: 'Shift Closing',
+          icon: Icons.event_available_outlined,
+          group: 'Operations',
+        ),
+        (
           path: '/menu',
           label: 'Menu',
           icon: Icons.restaurant_menu_outlined,
@@ -59,12 +71,6 @@ class StaffShell extends ConsumerStatefulWidget {
           path: '/customers',
           label: 'Customers',
           icon: Icons.people_outline,
-          group: 'Management',
-        ),
-        (
-          path: '/payroll',
-          label: 'Payroll',
-          icon: Icons.payments_outlined,
           group: 'Management',
         ),
         (
@@ -242,6 +248,12 @@ class _StaffDrawer extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Log out',
+                    onPressed: onLogout,
+                    icon: const Icon(Icons.logout_rounded),
                   ),
                 ],
               ),

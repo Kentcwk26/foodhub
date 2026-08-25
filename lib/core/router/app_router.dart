@@ -5,14 +5,16 @@ import '../../features/auth/login_screen.dart';
 import '../../features/customer/ask_foodhub_screen.dart';
 import '../../features/customer/cart_screen.dart';
 import '../../features/customer/customer_menu_screen.dart';
+import '../../features/customer/customer_qr_unavailable_screen.dart';
 import '../../features/customer/my_orders_screen.dart';
 import '../../features/customer/order_review_screen.dart';
 import '../../features/staff/cash_drawer_screen.dart';
 import '../../features/staff/customers_screen.dart';
 import '../../features/staff/inventory_screen.dart';
+import '../../features/staff/expenses_screen.dart';
+import '../../features/staff/shift_closing_screen.dart';
 import '../../features/staff/kitchen_screen.dart';
 import '../../features/staff/menu_management_screen.dart';
-import '../../features/staff/payroll_screen.dart';
 import '../../features/staff/reports_screen.dart';
 import '../../features/staff/reservations_screen.dart';
 import '../../features/staff/settings_screen.dart';
@@ -75,6 +77,30 @@ final routerProvider = Provider<GoRouter>((ref) {
             builder: (context, state) => const InventoryScreen(),
           ),
           GoRoute(
+            path: '/suppliers',
+            builder: (context, state) => const InventoryScreen(initialTab: 1),
+          ),
+          GoRoute(
+            path: '/stock-movements',
+            builder: (context, state) => const InventoryScreen(initialTab: 3),
+          ),
+          GoRoute(
+            path: '/purchase-orders',
+            builder: (context, state) => const InventoryScreen(initialTab: 2),
+          ),
+          GoRoute(
+            path: '/expenses',
+            builder: (context, state) => const ExpensesScreen(),
+          ),
+          GoRoute(
+            path: '/waste',
+            builder: (context, state) => const InventoryScreen(initialTab: 4),
+          ),
+          GoRoute(
+            path: '/shift-closing',
+            builder: (context, state) => const ShiftClosingScreen(),
+          ),
+          GoRoute(
             path: '/menu',
             builder: (context, state) => const MenuManagementScreen(),
           ),
@@ -87,10 +113,6 @@ final routerProvider = Provider<GoRouter>((ref) {
             builder: (context, state) => const CustomersScreen(),
           ),
           GoRoute(
-            path: '/payroll',
-            builder: (context, state) => const PayrollScreen(),
-          ),
-          GoRoute(
             path: '/staff',
             builder: (context, state) => const StaffManagementScreen(),
           ),
@@ -99,6 +121,11 @@ final routerProvider = Provider<GoRouter>((ref) {
             builder: (context, state) => const SettingsScreen(),
           ),
         ],
+      ),
+      GoRoute(
+        path: '/q',
+        builder: (context, state) =>
+            const CustomerQrUnavailableScreen.malformed(),
       ),
       GoRoute(
         path: '/q/:token',

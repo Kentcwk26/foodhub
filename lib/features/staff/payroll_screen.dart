@@ -31,7 +31,7 @@ class PayrollScreen extends ConsumerWidget {
               child: Padding(
                 padding: EdgeInsets.all(14),
                 child: Text(
-                  'FoodHub records gross-pay calculations only. It does not transfer salary or connect to banking.',
+                  'FoodHub records gross-pay calculations only. Part-time pay uses hours × hourly rate. Full-time pay uses the fixed monthly salary stored on the staff profile and does not use hours worked.',
                 ),
               ),
             ),
@@ -44,9 +44,7 @@ class PayrollScreen extends ConsumerWidget {
                   title: Text(
                     '${r.staffName} · ${formatMoney(r.grossPayCents)}',
                   ),
-                  subtitle: Text(
-                    '${DateFormat.yMMMd().format(r.periodStart)} – ${DateFormat.yMMMd().format(r.periodEnd)} · ${r.hoursWorked.toStringAsFixed(2)} h × ${formatMoney(r.hourlyRateCents)}/h',
-                  ),
+                  subtitle: Text(_payrollSubtitle(r)),
                   leading: StatusChip(prettyEnum(r.status)),
                   trailing: r.status == PayrollStatus.draft
                       ? PopupMenuButton<String>(
@@ -86,6 +84,15 @@ class PayrollScreen extends ConsumerWidget {
     );
   }
 
+  String _payrollSubtitle(PayrollRecord record) {
+    final period =
+        '${DateFormat.yMMMd().format(record.periodStart)} – ${DateFormat.yMMMd().format(record.periodEnd)}';
+    if (record.employmentType == EmploymentType.fullTime) {
+      return '$period · Full Time · ${formatMoney(record.monthlySalaryCents)}/month fixed';
+    }
+    return '$period · Part Time · ${record.hoursWorked.toStringAsFixed(2)} h × ${formatMoney(record.hourlyRateCents)}/h';
+  }
+
   Future<void> _create(
     BuildContext context,
     WidgetRef ref,
@@ -122,6 +129,7 @@ class _PayrollDraft {
 class _PayrollDialog extends StatefulWidget {
   const _PayrollDialog(this.staff);
   final List<StaffMember> staff;
+
   @override
   State<_PayrollDialog> createState() => _PayrollDialogState();
 }
@@ -131,10 +139,12 @@ class _PayrollDialogState extends State<_PayrollDialog> {
   DateTime start = DateTime.now().subtract(const Duration(days: 7));
   DateTime end = DateTime.now();
   final hours = TextEditingController(text: '40');
+
   @override
   void initState() {
     super.initState();
     selected = widget.staff.first;
+    _applySuggestedPeriod(selected);
   }
 
   @override
@@ -143,86 +153,162 @@ class _PayrollDialogState extends State<_PayrollDialog> {
     super.dispose();
   }
 
+  void _applySuggestedPeriod(StaffMember staff) {
+    final now = DateTime.now();
+    if (staff.isFullTime) {
+      start = DateTime(now.year, now.month, 1);
+      end = DateTime(
+        now.year,
+        now.month + 1,
+        1,
+      ).subtract(const Duration(days: 1));
+    } else {
+      start = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).subtract(const Duration(days: 7));
+      end = DateTime(now.year, now.month, now.day);
+    }
+  }
+
+  double get _hoursWorked => double.tryParse(hours.text.trim()) ?? -1;
+
+  int get _grossPayCents => selected.isPartTime
+      ? (_hoursWorked < 0
+            ? 0
+            : (_hoursWorked * selected.hourlyRateCents).round())
+      : selected.monthlySalaryCents;
+
+  bool get _canCreate {
+    if (end.isBefore(start)) return false;
+    if (selected.isPartTime) {
+      return _hoursWorked >= 0 && selected.hourlyRateCents > 0;
+    }
+    return selected.monthlySalaryCents > 0;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final h = double.tryParse(hours.text) ?? 0;
-    final gross = (h * selected.hourlyRateCents).round();
     return AlertDialog(
       title: const Text('Create payroll record'),
       content: SizedBox(
-        width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DropdownButtonFormField<StaffMember>(
-              initialValue: selected,
-              decoration: const InputDecoration(labelText: 'Staff'),
-              items: widget.staff
-                  .map(
-                    (s) => DropdownMenuItem(
-                      value: s,
-                      child: Text(
-                        '${s.name} · ${formatMoney(s.hourlyRateCents)}/h',
+        width: 500,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<StaffMember>(
+                initialValue: selected,
+                decoration: const InputDecoration(labelText: 'Staff'),
+                items: widget.staff
+                    .map(
+                      (staff) => DropdownMenuItem(
+                        value: staff,
+                        child: Text(_staffPayLabel(staff)),
                       ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) => setState(() => selected = v ?? selected),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Period start'),
-                    subtitle: Text(DateFormat.yMd().format(start)),
-                    onTap: () async {
-                      final d = await showDatePicker(
-                        context: context,
-                        initialDate: start,
-                        firstDate: DateTime(2020),
-                        lastDate: DateTime.now().add(const Duration(days: 365)),
-                      );
-                      if (d != null) setState(() => start = d);
-                    },
+                    )
+                    .toList(),
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() {
+                    selected = value;
+                    _applySuggestedPeriod(selected);
+                  });
+                },
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Chip(
+                  avatar: Icon(
+                    selected.isPartTime
+                        ? Icons.schedule_outlined
+                        : Icons.work_outline,
+                    size: 18,
                   ),
+                  label: Text(prettyEnum(selected.employmentType)),
                 ),
-                Expanded(
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Period end'),
-                    subtitle: Text(DateFormat.yMd().format(end)),
-                    onTap: () async {
-                      final d = await showDatePicker(
-                        context: context,
-                        initialDate: end,
-                        firstDate: DateTime(2020),
-                        lastDate: DateTime.now().add(const Duration(days: 365)),
-                      );
-                      if (d != null) setState(() => end = d);
-                    },
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Period start'),
+                      subtitle: Text(DateFormat.yMd().format(start)),
+                      onTap: () async {
+                        final date = await showDatePicker(
+                          context: context,
+                          initialDate: start,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime.now().add(
+                            const Duration(days: 365),
+                          ),
+                        );
+                        if (date != null) setState(() => start = date);
+                      },
+                    ),
+                  ),
+                  Expanded(
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Period end'),
+                      subtitle: Text(DateFormat.yMd().format(end)),
+                      onTap: () async {
+                        final date = await showDatePicker(
+                          context: context,
+                          initialDate: end,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime.now().add(
+                            const Duration(days: 365),
+                          ),
+                        );
+                        if (date != null) setState(() => end = date);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              if (selected.isPartTime) ...[
+                TextField(
+                  controller: hours,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Hours worked',
+                    helperText: '${formatMoney(selected.hourlyRateCents)}/hour',
+                    errorText: _hoursWorked < 0
+                        ? 'Enter a valid number of hours'
+                        : null,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ] else ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    'Monthly salary: ${formatMoney(selected.monthlySalaryCents)}\nHours worked are not used for full-time payroll. The selected period is stored for the record; FoodHub does not automatically prorate partial months.',
                   ),
                 ),
               ],
-            ),
-            TextField(
-              controller: hours,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  'Gross pay: ${formatMoney(_grossPayCents)}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
               ),
-              decoration: const InputDecoration(labelText: 'Hours worked'),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                'Gross pay: ${formatMoney(gross)}',
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       actions: [
@@ -231,11 +317,27 @@ class _PayrollDialogState extends State<_PayrollDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () =>
-              Navigator.pop(context, _PayrollDraft(selected, start, end, h)),
+          onPressed: _canCreate
+              ? () => Navigator.pop(
+                  context,
+                  _PayrollDraft(
+                    selected,
+                    start,
+                    end,
+                    selected.isPartTime ? _hoursWorked : 0,
+                  ),
+                )
+              : null,
           child: const Text('Create Draft'),
         ),
       ],
     );
+  }
+
+  String _staffPayLabel(StaffMember staff) {
+    if (staff.isFullTime) {
+      return '${staff.name} · ${formatMoney(staff.monthlySalaryCents)}/month';
+    }
+    return '${staff.name} · ${formatMoney(staff.hourlyRateCents)}/h';
   }
 }

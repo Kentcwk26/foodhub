@@ -261,6 +261,77 @@ class OperationsRepository {
   Future<void> deleteReservation(String id) =>
       db.collection('reservations').doc(id).delete();
 
+  Stream<List<Supplier>> watchSuppliers() =>
+      db.collection('suppliers').snapshots().map((snapshot) {
+        final values = snapshot.docs.map(Supplier.fromDoc).toList();
+        values.sort(
+          (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+        );
+        return values;
+      });
+
+  Future<void> saveSupplier(Supplier supplier) async {
+    final name = supplier.name.trim();
+    final contactPerson = supplier.contactPerson.trim();
+    final phone = supplier.phone.trim();
+    final email = supplier.email.trim();
+    final address = supplier.address.trim();
+    final notes = supplier.notes.trim();
+
+    if (name.isEmpty) {
+      throw StateError('Supplier name is required.');
+    }
+
+    final isNew = supplier.id.isEmpty;
+    final ref = isNew
+        ? db.collection('suppliers').doc()
+        : db.collection('suppliers').doc(supplier.id);
+
+    if (!isNew) {
+      final currentDoc = await ref.get();
+      if (currentDoc.exists) {
+        final current = Supplier.fromDoc(currentDoc);
+        final unchanged =
+            current.name.trim() == name &&
+            current.contactPerson.trim() == contactPerson &&
+            current.phone.trim() == phone &&
+            current.email.trim() == email &&
+            current.address.trim() == address &&
+            current.notes.trim() == notes;
+
+        if (unchanged) return;
+      }
+    }
+
+    await ref.set({
+      'name': name,
+      'contactPerson': contactPerson,
+      'phone': phone,
+      'email': email,
+      'address': address,
+      'notes': notes,
+      'updatedAt': FieldValue.serverTimestamp(),
+      if (isNew) 'createdAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> deleteSupplier(String id) async {
+    final linkedInventory = await db
+        .collection('inventoryItems')
+        .where('supplierId', isEqualTo: id)
+        .limit(1)
+        .get();
+
+    if (linkedInventory.docs.isNotEmpty) {
+      throw StateError(
+        'This supplier is linked to an inventory item. '
+        'Remove or change the supplier on that item first.',
+      );
+    }
+
+    await db.collection('suppliers').doc(id).delete();
+  }
+
   Stream<List<InventoryItem>> watchInventory() =>
       db.collection('inventoryItems').snapshots().map((s) {
         final values = s.docs.map(InventoryItem.fromDoc).toList();
@@ -271,6 +342,10 @@ class OperationsRepository {
   Future<void> saveInventoryItem(InventoryItem item) async {
     final name = item.name.trim();
     final unit = item.unit.trim();
+    final supplierId = item.supplierId?.trim();
+    final normalizedSupplierId = supplierId == null || supplierId.isEmpty
+        ? null
+        : supplierId;
 
     if (name.isEmpty) {
       throw StateError('Inventory item name is required.');
@@ -298,7 +373,8 @@ class OperationsRepository {
             current.unit.trim() == unit &&
             current.quantity == item.quantity &&
             current.lowStockThreshold == item.lowStockThreshold &&
-            current.costPerUnitCents == item.costPerUnitCents;
+            current.costPerUnitCents == item.costPerUnitCents &&
+            current.supplierId == normalizedSupplierId;
         if (unchanged) {
           return;
         }
@@ -311,6 +387,7 @@ class OperationsRepository {
       'quantity': item.quantity,
       'lowStockThreshold': item.lowStockThreshold,
       'costPerUnitCents': item.costPerUnitCents,
+      'supplierId': normalizedSupplierId ?? FieldValue.delete(),
       'updatedAt': FieldValue.serverTimestamp(),
       if (isNew) 'createdAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
@@ -349,9 +426,507 @@ class OperationsRepository {
         'itemName': current.name,
         'type': stockIn ? 'stockIn' : 'stockOut',
         'quantity': quantity,
+        'unit': current.unit,
         'reason': reason.trim(),
         'staffId': staff.id,
         'staffName': staff.name,
+        'source': 'manual',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  Stream<List<InventoryMovement>> watchInventoryMovements() =>
+      db.collection('inventoryMovements').snapshots().map((snapshot) {
+        final values = snapshot.docs.map(InventoryMovement.fromDoc).toList();
+        values.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return values;
+      });
+
+  Stream<List<PurchaseOrder>> watchPurchaseOrders() =>
+      db.collection('purchaseOrders').snapshots().map((snapshot) {
+        final values = snapshot.docs.map(PurchaseOrder.fromDoc).toList();
+        values.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return values;
+      });
+
+  Future<String> savePurchaseOrder({
+    required PurchaseOrder order,
+    required StaffMember staff,
+  }) async {
+    final supplierId = order.supplierId.trim();
+    final supplierName = order.supplierName.trim();
+    final notes = order.notes.trim();
+
+    if (supplierId.isEmpty || supplierName.isEmpty) {
+      throw StateError('Choose a supplier before saving the purchase order.');
+    }
+    if (order.lines.isEmpty) {
+      throw StateError(
+        'Add at least one inventory item to the purchase order.',
+      );
+    }
+
+    final seen = <String>{};
+    for (final line in order.lines) {
+      if (line.inventoryItemId.trim().isEmpty) {
+        throw StateError('Every purchase order line needs an inventory item.');
+      }
+      if (!seen.add(line.inventoryItemId)) {
+        throw StateError('${line.itemName} is listed more than once.');
+      }
+      if (line.quantity <= 0) {
+        throw StateError(
+          'Purchase order quantities must be greater than zero.',
+        );
+      }
+      if (line.unitCostCents < 0) {
+        throw StateError('Purchase order unit costs cannot be negative.');
+      }
+    }
+
+    final isNew = order.id.isEmpty;
+    final ref = isNew
+        ? db.collection('purchaseOrders').doc()
+        : db.collection('purchaseOrders').doc(order.id);
+
+    if (!isNew) {
+      final currentDoc = await ref.get();
+      if (!currentDoc.exists) {
+        throw StateError('Purchase order no longer exists.');
+      }
+      final current = PurchaseOrder.fromDoc(currentDoc);
+      if (current.status != PurchaseOrderStatus.draft) {
+        throw StateError('Only draft purchase orders can be edited.');
+      }
+    }
+
+    await ref.set({
+      'supplierId': supplierId,
+      'supplierName': supplierName,
+      'status': PurchaseOrderStatus.draft.name,
+      'lines': order.lines.map((line) => line.toMap()).toList(),
+      'notes': notes,
+      'updatedAt': FieldValue.serverTimestamp(),
+      if (isNew) 'createdByStaffId': staff.id,
+      if (isNew) 'createdByStaffName': staff.name,
+      if (isNew) 'createdAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+
+    return ref.id;
+  }
+
+  Future<void> markPurchaseOrderOrdered(String id) async {
+    final ref = db.collection('purchaseOrders').doc(id);
+    final doc = await ref.get();
+    if (!doc.exists) throw StateError('Purchase order no longer exists.');
+    final order = PurchaseOrder.fromDoc(doc);
+    if (order.status != PurchaseOrderStatus.draft) {
+      throw StateError('Only draft purchase orders can be marked ordered.');
+    }
+    await ref.update({
+      'status': PurchaseOrderStatus.ordered.name,
+      'orderedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<void> cancelPurchaseOrder(String id) async {
+    final ref = db.collection('purchaseOrders').doc(id);
+    final doc = await ref.get();
+    if (!doc.exists) throw StateError('Purchase order no longer exists.');
+    final order = PurchaseOrder.fromDoc(doc);
+    if (order.status == PurchaseOrderStatus.received ||
+        order.status == PurchaseOrderStatus.cancelled) {
+      throw StateError('This purchase order can no longer be cancelled.');
+    }
+    await ref.update({
+      'status': PurchaseOrderStatus.cancelled.name,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<void> receivePurchaseOrder({
+    required String id,
+    required StaffMember staff,
+  }) async {
+    final orderRef = db.collection('purchaseOrders').doc(id);
+
+    await db.runTransaction((tx) async {
+      final orderDoc = await tx.get(orderRef);
+      if (!orderDoc.exists) {
+        throw StateError('Purchase order no longer exists.');
+      }
+      final order = PurchaseOrder.fromDoc(orderDoc);
+      if (order.status != PurchaseOrderStatus.ordered) {
+        throw StateError('Only ordered purchase orders can be received.');
+      }
+      if (order.lines.isEmpty) {
+        throw StateError('The purchase order has no items to receive.');
+      }
+
+      final inventoryDocs =
+          <
+            ({
+              PurchaseOrderLine line,
+              DocumentReference<Map<String, dynamic>> ref,
+              DocumentSnapshot<Map<String, dynamic>> doc,
+            })
+          >[];
+
+      for (final line in order.lines) {
+        final ref = db.collection('inventoryItems').doc(line.inventoryItemId);
+        final doc = await tx.get(ref);
+        if (!doc.exists) {
+          throw StateError('${line.itemName} no longer exists in inventory.');
+        }
+        inventoryDocs.add((line: line, ref: ref, doc: doc));
+      }
+
+      for (final entry in inventoryDocs) {
+        final current = InventoryItem.fromDoc(entry.doc);
+        final nextQuantity = current.quantity + entry.line.quantity;
+        tx.update(entry.ref, {
+          'quantity': nextQuantity,
+          'costPerUnitCents': entry.line.unitCostCents,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+
+        tx.set(db.collection('inventoryMovements').doc(), {
+          'inventoryItemId': current.id,
+          'itemName': current.name,
+          'type': 'stockIn',
+          'quantity': entry.line.quantity,
+          'unit': current.unit,
+          'reason': 'Purchase order received',
+          'staffId': staff.id,
+          'staffName': staff.name,
+          'supplierId': order.supplierId,
+          'supplierName': order.supplierName,
+          'source': 'purchaseOrder',
+          'referenceId': order.id,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.update(orderRef, {
+        'status': PurchaseOrderStatus.received.name,
+        'receivedByStaffId': staff.id,
+        'receivedByStaffName': staff.name,
+        'receivedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (order.totalCents > 0) {
+        tx.set(db.collection('expenses').doc(), {
+          'category': ExpenseCategory.ingredients.name,
+          'amountCents': order.totalCents,
+          'paymentMethod': ExpensePaymentMethod.other.name,
+          'description': 'Purchase order ${order.id}',
+          'incurredAt': FieldValue.serverTimestamp(),
+          'supplierId': order.supplierId,
+          'supplierName': order.supplierName,
+          'staffId': staff.id,
+          'staffName': staff.name,
+          'source': 'purchaseOrder',
+          'referenceId': order.id,
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    });
+  }
+
+  Stream<List<ExpenseRecord>> watchExpenses() =>
+      db.collection('expenses').snapshots().map((snapshot) {
+        final values = snapshot.docs.map(ExpenseRecord.fromDoc).toList();
+        values.sort((a, b) => b.incurredAt.compareTo(a.incurredAt));
+        return values;
+      });
+
+  Future<String> saveExpense({
+    required ExpenseRecord expense,
+    required StaffMember staff,
+  }) async {
+    if (expense.amountCents <= 0) {
+      throw StateError('Expense amount must be greater than zero.');
+    }
+
+    final description = expense.description.trim();
+    if (description.isEmpty) {
+      throw StateError('Expense description is required.');
+    }
+
+    final isNew = expense.id.isEmpty;
+    final expenseRef = isNew
+        ? db.collection('expenses').doc()
+        : db.collection('expenses').doc(expense.id);
+
+    ExpenseRecord? current;
+    if (!isNew) {
+      final currentDoc = await expenseRef.get();
+      if (!currentDoc.exists) throw StateError('Expense no longer exists.');
+      current = ExpenseRecord.fromDoc(currentDoc);
+
+      if (current.source == 'purchaseOrder') {
+        throw StateError('Purchase order expenses are read-only.');
+      }
+    }
+
+    final nextUsesDrawer =
+        expense.paymentMethod == ExpensePaymentMethod.cashDrawer;
+    final currentUsesDrawer =
+        current?.paymentMethod == ExpensePaymentMethod.cashDrawer;
+
+    CashDrawerSession? targetDrawer;
+    DocumentReference<Map<String, dynamic>>? targetAdjustmentRef;
+    var reusingExistingAdjustment = false;
+
+    if (nextUsesDrawer) {
+      if (currentUsesDrawer &&
+          current?.cashDrawerSessionId?.trim().isNotEmpty == true &&
+          current?.cashDrawerAdjustmentId?.trim().isNotEmpty == true) {
+        final drawerDoc = await db
+            .collection('cashDrawerSessions')
+            .doc(current!.cashDrawerSessionId!)
+            .get();
+
+        if (!drawerDoc.exists) {
+          throw StateError(
+            'The cash drawer linked to this expense no longer exists.',
+          );
+        }
+
+        targetDrawer = CashDrawerSession.fromDoc(drawerDoc);
+        if (!targetDrawer.isOpen) {
+          throw StateError(
+            'This expense belongs to a closed cash drawer and can no longer '
+            'be changed. Create a correction expense instead.',
+          );
+        }
+
+        targetAdjustmentRef = db
+            .collection('cashDrawerAdjustments')
+            .doc(current.cashDrawerAdjustmentId!);
+        reusingExistingAdjustment = true;
+      } else {
+        final drawerSnap = await db
+            .collection('cashDrawerSessions')
+            .where('closedAt', isNull: true)
+            .limit(1)
+            .get();
+
+        if (drawerSnap.docs.isEmpty) {
+          throw StateError(
+            'Open the Cash Drawer before recording a Cash Drawer expense.',
+          );
+        }
+
+        targetDrawer = CashDrawerSession.fromDoc(drawerSnap.docs.first);
+        targetAdjustmentRef = db.collection('cashDrawerAdjustments').doc();
+      }
+    }
+
+    if (!nextUsesDrawer &&
+        currentUsesDrawer &&
+        current?.cashDrawerSessionId?.trim().isNotEmpty == true) {
+      final drawerDoc = await db
+          .collection('cashDrawerSessions')
+          .doc(current!.cashDrawerSessionId!)
+          .get();
+
+      if (!drawerDoc.exists) {
+        throw StateError(
+          'The cash drawer linked to this expense no longer exists.',
+        );
+      }
+
+      final drawer = CashDrawerSession.fromDoc(drawerDoc);
+      if (!drawer.isOpen) {
+        throw StateError(
+          'This expense belongs to a closed cash drawer and can no longer '
+          'be changed. Create a correction expense instead.',
+        );
+      }
+    }
+
+    final batch = db.batch();
+
+    if (currentUsesDrawer &&
+        !nextUsesDrawer &&
+        current?.cashDrawerAdjustmentId?.trim().isNotEmpty == true) {
+      batch.delete(
+        db
+            .collection('cashDrawerAdjustments')
+            .doc(current!.cashDrawerAdjustmentId!),
+      );
+    }
+
+    if (nextUsesDrawer) {
+      batch.set(targetAdjustmentRef!, {
+        'cashDrawerSessionId': targetDrawer!.id,
+        'type': 'cashOut',
+        'amountCents': expense.amountCents,
+        'reason': 'Expense · $description',
+        'staffId': staff.id,
+        'staffName': staff.name,
+        'source': 'expense',
+        'referenceId': expenseRef.id,
+        if (reusingExistingAdjustment)
+          'updatedAt': FieldValue.serverTimestamp()
+        else
+          'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    }
+
+    batch.set(expenseRef, {
+      'category': expense.category.name,
+      'amountCents': expense.amountCents,
+      'paymentMethod': expense.paymentMethod.name,
+      'description': description,
+      'incurredAt': Timestamp.fromDate(expense.incurredAt),
+      'supplierId': expense.supplierId?.trim().isNotEmpty == true
+          ? expense.supplierId!.trim()
+          : FieldValue.delete(),
+      'supplierName': expense.supplierName?.trim().isNotEmpty == true
+          ? expense.supplierName!.trim()
+          : FieldValue.delete(),
+      'staffId': staff.id,
+      'staffName': staff.name,
+      'source': expense.source?.trim().isNotEmpty == true
+          ? expense.source!.trim()
+          : 'manual',
+      if (expense.referenceId?.trim().isNotEmpty == true)
+        'referenceId': expense.referenceId!.trim()
+      else
+        'referenceId': FieldValue.delete(),
+      if (nextUsesDrawer) ...{
+        'cashDrawerSessionId': targetDrawer!.id,
+        'cashDrawerAdjustmentId': targetAdjustmentRef!.id,
+      } else ...{
+        'cashDrawerSessionId': FieldValue.delete(),
+        'cashDrawerAdjustmentId': FieldValue.delete(),
+      },
+      'updatedAt': FieldValue.serverTimestamp(),
+      if (isNew) 'createdAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+
+    await batch.commit();
+    return expenseRef.id;
+  }
+
+  Future<void> deleteExpense(String id) async {
+    final expenseRef = db.collection('expenses').doc(id);
+    final doc = await expenseRef.get();
+    if (!doc.exists) return;
+
+    final expense = ExpenseRecord.fromDoc(doc);
+    if (expense.source == 'purchaseOrder') {
+      throw StateError('Purchase order expenses are read-only.');
+    }
+
+    final usesDrawer =
+        expense.paymentMethod == ExpensePaymentMethod.cashDrawer &&
+        expense.cashDrawerSessionId?.trim().isNotEmpty == true;
+
+    if (!usesDrawer) {
+      await expenseRef.delete();
+      return;
+    }
+
+    final drawerDoc = await db
+        .collection('cashDrawerSessions')
+        .doc(expense.cashDrawerSessionId!)
+        .get();
+
+    if (!drawerDoc.exists) {
+      throw StateError(
+        'The cash drawer linked to this expense no longer exists.',
+      );
+    }
+
+    final drawer = CashDrawerSession.fromDoc(drawerDoc);
+    if (!drawer.isOpen) {
+      throw StateError(
+        'This expense belongs to a closed cash drawer and cannot be deleted. '
+        'Create a correction expense instead.',
+      );
+    }
+
+    final batch = db.batch();
+    batch.delete(expenseRef);
+
+    if (expense.cashDrawerAdjustmentId?.trim().isNotEmpty == true) {
+      batch.delete(
+        db
+            .collection('cashDrawerAdjustments')
+            .doc(expense.cashDrawerAdjustmentId!),
+      );
+    }
+
+    await batch.commit();
+  }
+
+  Stream<List<WasteRecord>> watchWasteRecords() =>
+      db.collection('wasteRecords').snapshots().map((snapshot) {
+        final values = snapshot.docs.map(WasteRecord.fromDoc).toList();
+        values.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return values;
+      });
+
+  Future<void> recordWaste({
+    required InventoryItem item,
+    required double quantity,
+    required WasteReason reason,
+    required String notes,
+    required StaffMember staff,
+  }) async {
+    if (quantity <= 0) {
+      throw StateError('Waste quantity must be greater than zero.');
+    }
+
+    final itemRef = db.collection('inventoryItems').doc(item.id);
+    final wasteRef = db.collection('wasteRecords').doc();
+    final movementRef = db.collection('inventoryMovements').doc();
+
+    await db.runTransaction((tx) async {
+      final itemDoc = await tx.get(itemRef);
+      if (!itemDoc.exists) {
+        throw StateError('Inventory item no longer exists.');
+      }
+      final current = InventoryItem.fromDoc(itemDoc);
+      final next = current.quantity - quantity;
+      if (next < 0) {
+        throw StateError('Waste quantity is greater than stock on hand.');
+      }
+
+      tx.update(itemRef, {
+        'quantity': next,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      tx.set(wasteRef, {
+        'inventoryItemId': current.id,
+        'itemName': current.name,
+        'unit': current.unit,
+        'quantity': quantity,
+        'reason': reason.name,
+        'notes': notes.trim(),
+        'unitCostCents': current.costPerUnitCents,
+        'staffId': staff.id,
+        'staffName': staff.name,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      tx.set(movementRef, {
+        'inventoryItemId': current.id,
+        'itemName': current.name,
+        'type': 'waste',
+        'quantity': quantity,
+        'unit': current.unit,
+        'reason': reason.name,
+        'staffId': staff.id,
+        'staffName': staff.name,
+        'source': 'waste',
+        'referenceId': wasteRef.id,
         'createdAt': FieldValue.serverTimestamp(),
       });
     });
@@ -369,8 +944,15 @@ class OperationsRepository {
     final phone = c.phone.trim();
     final email = c.email.trim();
     final notes = c.notes.trim();
+    final birthday = c.birthday == null
+        ? null
+        : DateTime(c.birthday!.year, c.birthday!.month, c.birthday!.day);
 
-    if (name.isEmpty && phone.isEmpty && email.isEmpty && notes.isEmpty) {
+    if (name.isEmpty &&
+        phone.isEmpty &&
+        email.isEmpty &&
+        birthday == null &&
+        notes.isEmpty) {
       throw StateError('Enter customer details before saving.');
     }
 
@@ -383,10 +965,19 @@ class OperationsRepository {
       final currentDoc = await ref.get();
       if (currentDoc.exists) {
         final current = CustomerRecord.fromDoc(currentDoc);
+        final currentBirthday = current.birthday == null
+            ? null
+            : DateTime(
+                current.birthday!.year,
+                current.birthday!.month,
+                current.birthday!.day,
+              );
         final unchanged =
             current.name.trim() == name &&
             current.phone.trim() == phone &&
             current.email.trim() == email &&
+            current.gender == c.gender &&
+            currentBirthday == birthday &&
             current.notes.trim() == notes;
         if (unchanged) {
           return;
@@ -398,6 +989,8 @@ class OperationsRepository {
       'name': name,
       'phone': phone,
       'email': email,
+      'gender': c.gender.name,
+      'birthday': birthday == null ? null : Timestamp.fromDate(birthday),
       'notes': notes,
       'updatedAt': FieldValue.serverTimestamp(),
       if (isNew) 'createdAt': FieldValue.serverTimestamp(),
@@ -418,20 +1011,37 @@ class OperationsRepository {
     required StaffMember staff,
     required DateTime start,
     required DateTime end,
-    required double hoursWorked,
+    double hoursWorked = 0,
   }) async {
     if (end.isBefore(start)) {
       throw StateError('Payroll period end cannot be before start.');
     }
-    if (hoursWorked < 0) throw StateError('Hours worked cannot be negative.');
-    final gross = (hoursWorked * staff.hourlyRateCents).round();
+
+    if (staff.isPartTime) {
+      if (hoursWorked < 0) {
+        throw StateError('Hours worked cannot be negative.');
+      }
+      if (staff.hourlyRateCents <= 0) {
+        throw StateError('Part-time staff require a valid hourly rate.');
+      }
+    } else if (staff.monthlySalaryCents <= 0) {
+      throw StateError('Full-time staff require a valid monthly salary.');
+    }
+
+    final storedHours = staff.isPartTime ? hoursWorked : 0.0;
+    final gross = staff.isPartTime
+        ? (storedHours * staff.hourlyRateCents).round()
+        : staff.monthlySalaryCents;
+
     await db.collection('payrollRecords').add({
       'staffId': staff.id,
       'staffName': staff.name,
       'periodStart': Timestamp.fromDate(start),
       'periodEnd': Timestamp.fromDate(end),
-      'hoursWorked': hoursWorked,
-      'hourlyRateCents': staff.hourlyRateCents,
+      'employmentType': staff.employmentType.name,
+      'hoursWorked': storedHours,
+      'hourlyRateCents': staff.isPartTime ? staff.hourlyRateCents : 0,
+      'monthlySalaryCents': staff.isFullTime ? staff.monthlySalaryCents : 0,
       'grossPayCents': gross,
       'status': PayrollStatus.draft.name,
       'createdAt': FieldValue.serverTimestamp(),
@@ -502,13 +1112,24 @@ class OperationsRepository {
     return true;
   }
 
-  Future<DailyReport> reportFor(DateTime day) async {
+  Future<DailyReport> reportFor(DateTime day) {
     final start = DateTime(day.year, day.month, day.day);
     final end = start.add(const Duration(days: 1));
+    return reportForRange(start: start, endExclusive: end);
+  }
+
+  Future<DailyReport> reportForRange({
+    required DateTime start,
+    required DateTime endExclusive,
+  }) async {
+    if (!endExclusive.isAfter(start)) {
+      throw ArgumentError('Report end must be after report start.');
+    }
+
     final txSnap = await db
         .collection('transactions')
         .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('createdAt', isLessThan: Timestamp.fromDate(end))
+        .where('createdAt', isLessThan: Timestamp.fromDate(endExclusive))
         .get();
     final transactions = txSnap.docs.map(TransactionRecord.fromDoc).toList();
 
@@ -547,21 +1168,35 @@ class OperationsRepository {
       }
     }
 
-    for (final orderId in paidOrderIds) {
-      final items = await db
-          .collection('orders')
-          .doc(orderId)
-          .collection('items')
-          .get();
-      for (final doc in items.docs) {
-        final item = OrderItem.fromDoc(doc);
-        final old = itemAgg[item.name] ?? (qty: 0, revenue: 0);
-        itemAgg[item.name] = (
-          qty: old.qty + item.quantity,
-          revenue: old.revenue + item.lineTotalCents,
-        );
+    // Range reports can include many paid orders. Read item subcollections in
+    // small concurrent batches instead of one-by-one so month/4-week reports
+    // remain responsive without firing an unbounded number of requests.
+    final orderIds = paidOrderIds.toList();
+    const itemReadBatchSize = 20;
+    for (var i = 0; i < orderIds.length; i += itemReadBatchSize) {
+      final batchEnd = i + itemReadBatchSize < orderIds.length
+          ? i + itemReadBatchSize
+          : orderIds.length;
+      final batchIds = orderIds.sublist(i, batchEnd);
+      final itemSnapshots = await Future.wait(
+        batchIds.map(
+          (orderId) =>
+              db.collection('orders').doc(orderId).collection('items').get(),
+        ),
+      );
+
+      for (final items in itemSnapshots) {
+        for (final doc in items.docs) {
+          final item = OrderItem.fromDoc(doc);
+          final old = itemAgg[item.name] ?? (qty: 0, revenue: 0);
+          itemAgg[item.name] = (
+            qty: old.qty + item.quantity,
+            revenue: old.revenue + item.lineTotalCents,
+          );
+        }
       }
     }
+
     final sellers =
         itemAgg.entries
             .map(
@@ -572,12 +1207,16 @@ class OperationsRepository {
               ),
             )
             .toList()
-          ..sort((a, b) => b.quantity.compareTo(a.quantity));
+          ..sort((a, b) {
+            final byQuantity = b.quantity.compareTo(a.quantity);
+            if (byQuantity != 0) return byQuantity;
+            return b.revenueCents.compareTo(a.revenueCents);
+          });
 
     final drawerSnap = await db
         .collection('cashDrawerSessions')
         .where('closedAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
-        .where('closedAt', isLessThan: Timestamp.fromDate(end))
+        .where('closedAt', isLessThan: Timestamp.fromDate(endExclusive))
         .get();
     final drawerDifference = drawerSnap.docs.fold<int>(0, (sum, d) {
       return sum + ((d.data()['differenceCents'] as num?)?.round() ?? 0);

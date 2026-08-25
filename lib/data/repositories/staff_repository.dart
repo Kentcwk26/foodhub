@@ -33,7 +33,12 @@ class StaffRepository {
         pin: '1111',
         role: StaffRole.manager,
         active: true,
+        email: '',
+        contact: '',
+        gender: StaffGender.preferNotToSay,
+        employmentType: EmploymentType.partTime,
         hourlyRateCents: 2500,
+        monthlySalaryCents: 0,
       ),
       const StaffMember(
         id: '',
@@ -41,7 +46,12 @@ class StaffRepository {
         pin: '2222',
         role: StaffRole.cashier,
         active: true,
+        email: '',
+        contact: '',
+        gender: StaffGender.preferNotToSay,
+        employmentType: EmploymentType.partTime,
         hourlyRateCents: 1800,
+        monthlySalaryCents: 0,
       ),
       const StaffMember(
         id: '',
@@ -49,7 +59,12 @@ class StaffRepository {
         pin: '3333',
         role: StaffRole.kitchen,
         active: true,
+        email: '',
+        contact: '',
+        gender: StaffGender.preferNotToSay,
+        employmentType: EmploymentType.partTime,
         hourlyRateCents: 1800,
+        monthlySalaryCents: 0,
       ),
     ];
     for (final item in defaults) {
@@ -72,8 +87,28 @@ class StaffRepository {
     if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
       throw StateError('PIN must contain exactly four digits.');
     }
+    final email = staff.email.trim();
+    final contact = staff.contact.trim();
+
+    if (email.isNotEmpty &&
+        !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+      throw StateError('Enter a valid email address.');
+    }
     if (staff.hourlyRateCents < 0) {
       throw StateError('Hourly rate cannot be negative.');
+    }
+    if (staff.monthlySalaryCents < 0) {
+      throw StateError('Monthly salary cannot be negative.');
+    }
+    if (staff.isPartTime && staff.hourlyRateCents <= 0) {
+      throw StateError(
+        'Part-time staff require an hourly rate greater than RM 0.00.',
+      );
+    }
+    if (staff.isFullTime && staff.monthlySalaryCents <= 0) {
+      throw StateError(
+        'Full-time staff require a monthly salary greater than RM 0.00.',
+      );
     }
 
     final isNew = staff.id.isEmpty;
@@ -88,7 +123,12 @@ class StaffRepository {
             current.pin == pin &&
             current.role == staff.role &&
             current.active == staff.active &&
-            current.hourlyRateCents == staff.hourlyRateCents;
+            current.email.trim() == email &&
+            current.contact.trim() == contact &&
+            current.gender == staff.gender &&
+            current.employmentType == staff.employmentType &&
+            current.hourlyRateCents == staff.hourlyRateCents &&
+            current.monthlySalaryCents == staff.monthlySalaryCents;
         if (unchanged) {
           return;
         }
@@ -106,7 +146,12 @@ class StaffRepository {
       'pin': pin,
       'role': staff.role.name,
       'active': staff.active,
-      'hourlyRateCents': staff.hourlyRateCents,
+      'email': email,
+      'contact': contact,
+      'gender': staff.gender.name,
+      'employmentType': staff.employmentType.name,
+      'hourlyRateCents': staff.isPartTime ? staff.hourlyRateCents : 0,
+      'monthlySalaryCents': staff.isFullTime ? staff.monthlySalaryCents : 0,
       'updatedAt': FieldValue.serverTimestamp(),
       if (isNew) 'createdAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));

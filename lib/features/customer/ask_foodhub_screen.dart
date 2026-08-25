@@ -151,7 +151,7 @@ class _AskFoodHubScreenState extends ConsumerState<AskFoodHubScreen> {
     try {
       final user = await ref
           .read(orderRepositoryProvider)
-          .ensureAnonymousCustomer();
+          .ensureCustomerSession();
       final answer = await ref
           .read(foodHubAiServiceProvider)
           .ask(question: text, qrToken: widget.token, customerUid: user.uid);

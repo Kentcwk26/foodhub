@@ -6,6 +6,7 @@ import '../../core/utils/money.dart';
 import '../../domain/models/models.dart';
 import '../../providers/providers.dart';
 import 'order_builder_dialog.dart';
+import 'receipt_preview_dialog.dart';
 import 'staff_helpers.dart';
 
 class TakeawayScreen extends ConsumerWidget {
@@ -181,10 +182,10 @@ class _TakeawayCard extends ConsumerWidget {
             cashReceivedCents: draft.cashReceived,
           );
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Paid ${formatMoney(tx.billing.grandTotalCents)}'),
-          ),
+        await showReceiptPreview(
+          context,
+          transaction: tx,
+          settingsOverride: settings!,
         );
       }
     } catch (e) {

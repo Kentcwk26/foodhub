@@ -199,8 +199,30 @@ class _StaffOrderBuilderScreenState extends State<_StaffOrderBuilderScreen> {
     return StaffOrderDraft(lines: lines, customerName: _customer.text.trim());
   }
 
+  MenuItem? _firstMissingRequiredModifier() {
+    for (final item in widget.menu) {
+      if ((_qty[item.id] ?? 0) <= 0 || item.modifiers.isEmpty) continue;
+      final selected = _selectedModifiers[item.id] ?? const <String>{};
+      if (selected.isEmpty) return item;
+    }
+    return null;
+  }
+
   void _finish() {
     if (_totalQuantity == 0) return;
+
+    final missingModifier = _firstMissingRequiredModifier();
+    if (missingModifier != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Select a modifier for ${missingModifier.name} before creating the order.',
+          ),
+        ),
+      );
+      return;
+    }
+
     Navigator.of(context).pop(_buildDraft());
   }
 
@@ -653,9 +675,33 @@ class _StaffMenuCard extends StatelessWidget {
                   ),
                   if (showModifiers && item.modifiers.isNotEmpty) ...[
                     const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Text(
+                          'Modifier',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Required',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: scheme.error,
+                                fontWeight: FontWeight.w800,
+                              ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
                     Text(
-                      'Modifier · choose one',
-                      style: Theme.of(context).textTheme.labelLarge,
+                      selectedModifierIds.isEmpty
+                          ? 'Select one modifier before saving this order.'
+                          : 'One modifier selected.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: selectedModifierIds.isEmpty
+                            ? scheme.error
+                            : scheme.onSurfaceVariant,
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Wrap(
@@ -678,13 +724,26 @@ class _StaffMenuCard extends StatelessWidget {
                   ],
                   if (showModifiers && item.options.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    Text(
-                      'Options',
-                      style: Theme.of(context).textTheme.labelLarge,
+                    Row(
+                      children: [
+                        Text(
+                          'Options',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Optional',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Choose one per group; combine different groups',
+                      'Choose one per group if needed; different groups can be combined.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 8),
@@ -1114,6 +1173,7 @@ class EmbeddedStaffOrderBuilder extends StatefulWidget {
     required this.categories,
     required this.settings,
     required this.onSubmit,
+    this.customers = const <CustomerRecord>[],
     this.initialCustomerName = '',
     this.enabled = true,
     this.dineInEnabled = true,
@@ -1128,6 +1188,7 @@ class EmbeddedStaffOrderBuilder extends StatefulWidget {
   final List<MenuItem> menu;
   final List<MenuCategory> categories;
   final RestaurantSettings settings;
+  final List<CustomerRecord> customers;
   final String initialCustomerName;
   final bool enabled;
   final bool dineInEnabled;
@@ -1256,10 +1317,9 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
   TextEditingController _noteController(String itemId) =>
       _notes.putIfAbsent(itemId, TextEditingController.new);
 
-  Future<void> _editKitchenNote(MenuItem item) async {
+  Future<bool> _editKitchenNote(MenuItem item) async {
     final existingNote = _noteController(item.id);
     final noteController = TextEditingController(text: existingNote.text);
-    final originalNote = existingNote.text.trim();
     final originalModifierIds = Set<String>.from(_modifierSelection(item.id));
     final selectedModifierIds = Set<String>.from(originalModifierIds);
     final originalOptionIds = Set<String>.from(_optionSelection(item.id));
@@ -1269,14 +1329,9 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final noteChanged = noteController.text.trim() != originalNote;
-          final modifiersChanged =
-              selectedModifierIds.length != originalModifierIds.length ||
-              !selectedModifierIds.containsAll(originalModifierIds);
-          final optionsChanged =
-              selectedOptionIds.length != originalOptionIds.length ||
-              !selectedOptionIds.containsAll(originalOptionIds);
-          final canSave = noteChanged || modifiersChanged || optionsChanged;
+          final hasRequiredModifier =
+              item.modifiers.isEmpty || selectedModifierIds.isNotEmpty;
+          final canSave = hasRequiredModifier;
           return AlertDialog(
             scrollable: true,
             title: Text('Edit ${item.name}'),
@@ -1287,6 +1342,36 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (item.modifiers.isNotEmpty) ...[
+                    Row(
+                      children: [
+                        Text(
+                          'Modifier',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Required',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.error,
+                                fontWeight: FontWeight.w800,
+                              ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      selectedModifierIds.isEmpty
+                          ? 'Select one modifier to continue.'
+                          : 'One modifier selected.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: selectedModifierIds.isEmpty
+                            ? Theme.of(context).colorScheme.error
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -1313,6 +1398,27 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
                     const SizedBox(height: 18),
                   ],
                   if (item.options.isNotEmpty) ...[
+                    Row(
+                      children: [
+                        Text(
+                          'Options',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Optional',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
                     _GroupedOptionSelector(
                       options: item.options,
                       selectedIds: selectedOptionIds,
@@ -1370,7 +1476,7 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
 
     noteController.dispose();
 
-    if (result == null || !mounted) return;
+    if (result == null || !mounted) return false;
 
     setState(() {
       existingNote.text = result.note;
@@ -1384,51 +1490,141 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
         ..clear()
         ..addAll(result.optionIds);
     });
+    return true;
   }
 
   Future<void> _editCustomer() async {
-    final controller = TextEditingController(text: _customer.text);
-
     final initialCustomer = _customer.text.trim();
+    final searchController = TextEditingController();
+
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final value = controller.text.trim();
-          final canSave = value.isNotEmpty && value != initialCustomer;
+          final query = searchController.text.trim().toLowerCase();
+          final filtered = widget.customers.where((customer) {
+            if (query.isEmpty) return true;
+            return customer.name.toLowerCase().contains(query) ||
+                customer.phone.toLowerCase().contains(query) ||
+                customer.email.toLowerCase().contains(query);
+          }).toList();
+
+          String customerSubtitle(CustomerRecord customer) {
+            final parts = <String>[];
+            if (customer.phone.trim().isNotEmpty) {
+              parts.add(customer.phone.trim());
+            }
+            if (customer.email.trim().isNotEmpty) {
+              parts.add(customer.email.trim());
+            }
+            if (customer.birthday != null) {
+              final birthday = customer.birthday!;
+              parts.add(
+                '${birthday.day.toString().padLeft(2, '0')}/'
+                '${birthday.month.toString().padLeft(2, '0')}/${birthday.year}',
+              );
+            }
+            if (parts.isEmpty) return 'Saved customer';
+            return parts.join(' • ');
+          }
+
           return AlertDialog(
             title: Text(
-              initialCustomer.isEmpty ? 'Add Customer' : 'Edit Customer',
+              initialCustomer.isEmpty ? 'Add Customer' : 'Change Customer',
             ),
-            content: TextField(
-              controller: controller,
-              autofocus: true,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.person_outline),
-                labelText: 'Customer name',
-                hintText: 'Optional',
+            content: SizedBox(
+              width: 520,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: searchController,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search),
+                      labelText: 'Search customers',
+                      hintText: 'Name, phone or email',
+                    ),
+                    onChanged: (_) => setDialogState(() {}),
+                  ),
+                  const SizedBox(height: 12),
+                  if (widget.customers.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Text(
+                        'No saved customer records yet. Add customers from the Customers screen first.',
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  else if (filtered.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Text(
+                        'No customer matches this search.',
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 360),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final customer = filtered[index];
+                          final selected =
+                              initialCustomer.isNotEmpty &&
+                              customer.name.trim() == initialCustomer;
+                          return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            leading: CircleAvatar(
+                              child: Text(
+                                customer.name.trim().isEmpty
+                                    ? '?'
+                                    : customer.name.trim()[0].toUpperCase(),
+                              ),
+                            ),
+                            title: Text(
+                              customer.name.trim().isEmpty
+                                  ? 'Unnamed customer'
+                                  : customer.name.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              customerSubtitle(customer),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: selected
+                                ? const Icon(Icons.check_circle_outline)
+                                : const Icon(Icons.chevron_right),
+                            onTap: () => Navigator.pop(
+                              dialogContext,
+                              customer.name.trim(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
               ),
-              onChanged: (_) => setDialogState(() {}),
-              onSubmitted: canSave
-                  ? (value) => Navigator.pop(dialogContext, value.trim())
-                  : null,
             ),
             actions: [
               if (initialCustomer.isNotEmpty)
-                TextButton(
+                TextButton.icon(
                   onPressed: () => Navigator.pop(dialogContext, ''),
-                  child: const Text('Remove'),
+                  icon: const Icon(Icons.person_remove_outlined),
+                  label: const Text('Remove'),
                 ),
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext),
                 child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: canSave
-                    ? () => Navigator.pop(dialogContext, value)
-                    : null,
-                child: const Text('Save'),
               ),
             ],
           );
@@ -1436,7 +1632,7 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
       ),
     );
 
-    controller.dispose();
+    searchController.dispose();
 
     if (result == null || !mounted) return;
 
@@ -1479,7 +1675,13 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
         item.modifiers.isNotEmpty || item.options.isNotEmpty;
 
     if (firstSelection && needsCustomization && mounted) {
-      await _editKitchenNote(item);
+      final saved = await _editKitchenNote(item);
+      final stillMissingRequiredModifier =
+          item.modifiers.isNotEmpty && _modifierSelection(item.id).isEmpty;
+
+      if (!saved && stillMissingRequiredModifier && mounted) {
+        _setQuantity(item, 0);
+      }
     }
   }
 
@@ -1524,8 +1726,29 @@ class _EmbeddedStaffOrderBuilderState extends State<EmbeddedStaffOrderBuilder> {
     );
   }
 
+  MenuItem? _firstMissingRequiredModifier() {
+    for (final item in widget.menu) {
+      if ((_qty[item.id] ?? 0) <= 0 || item.modifiers.isEmpty) continue;
+      final selected = _selectedModifiers[item.id] ?? const <String>{};
+      if (selected.isEmpty) return item;
+    }
+    return null;
+  }
+
   Future<void> _submit() async {
     if (_submitting || _totalQuantity == 0 || !widget.enabled) return;
+
+    final missingModifier = _firstMissingRequiredModifier();
+    if (missingModifier != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Select a modifier for ${missingModifier.name} before saving the order.',
+          ),
+        ),
+      );
+      return;
+    }
 
     final draft = _buildDraft();
     if (draft.hasDineIn && !widget.dineInEnabled) {

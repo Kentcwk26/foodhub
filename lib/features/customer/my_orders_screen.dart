@@ -33,7 +33,7 @@ class MyOrdersScreen extends ConsumerWidget {
         ],
       ),
       body: FutureBuilder(
-        future: ref.read(orderRepositoryProvider).ensureAnonymousCustomer(),
+        future: ref.read(orderRepositoryProvider).ensureCustomerSession(),
         builder: (context, userSnap) {
           if (userSnap.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
@@ -45,8 +45,8 @@ class MyOrdersScreen extends ConsumerWidget {
                 maxWidth: 620,
                 child: _OrdersMessageCard(
                   icon: Icons.person_off_outlined,
-                  title: 'Guest session unavailable',
-                  message: 'Guest session error: ${userSnap.error}',
+                  title: 'Customer session unavailable',
+                  message: 'Customer session error: ${userSnap.error}',
                 ),
               ),
             );

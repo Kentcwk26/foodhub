@@ -13,6 +13,7 @@ import '../../domain/models/models.dart';
 import '../../providers/providers.dart';
 import 'order_builder_dialog.dart';
 import 'reservations_screen.dart';
+import 'receipt_preview_dialog.dart';
 import 'staff_helpers.dart';
 
 String? _customerQrLink(String? token) {
@@ -68,6 +69,7 @@ class TableDetailScreen extends ConsumerWidget {
     final settingsAsync = ref.watch(settingsProvider);
     final reservationsAsync = ref.watch(reservationsProvider);
     final tablesAsync = ref.watch(tablesProvider);
+    final customersAsync = ref.watch(customersProvider);
 
     return tableAsync.when(
       loading: () =>
@@ -197,6 +199,7 @@ class TableDetailScreen extends ConsumerWidget {
                 menu: menuAsync.value!,
                 categories: categories,
                 settings: settingsAsync.value!,
+                customers: customersAsync.value ?? const <CustomerRecord>[],
                 initialCustomerName: reservation?.customerName ?? '',
                 enabled: staff != null,
                 dineInEnabled: table.serviceEnabled,
@@ -231,6 +234,7 @@ class TableDetailScreen extends ConsumerWidget {
                           table: table,
                           staff: currentStaff,
                           lines: draft.dineInLines,
+                          customerName: draft.customerName,
                         );
                   }
 
@@ -352,34 +356,12 @@ class TableDetailScreen extends ConsumerWidget {
       builder: (dialogContext) => Dialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760, maxHeight: 760),
+          constraints: const BoxConstraints(maxWidth: 720, maxHeight: 760),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'QR ordering',
-                        style: Theme.of(dialogContext).textTheme.headlineSmall,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.pop(dialogContext),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                _QrOrderingSheet(
-                  tableId: table.id,
-                  fallbackTable: table,
-                  staff: staff,
-                ),
-              ],
+            child: _QrOrderingSheet(
+              tableId: table.id,
+              fallbackTable: table,
+              staff: staff,
             ),
           ),
         ),
@@ -439,13 +421,10 @@ class TableDetailScreen extends ConsumerWidget {
           );
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Paid ${formatMoney(tx.billing.grandTotalCents)} · '
-              'Dine-in and table takeaway orders settled · Transaction ${tx.id}',
-            ),
-          ),
+        await showReceiptPreview(
+          context,
+          transaction: tx,
+          settingsOverride: settings,
         );
       }
     } catch (e) {
@@ -467,8 +446,12 @@ Reservation? _findReservationForTable(
                 (reservation.status == ReservationStatus.booked ||
                     reservation.status == ReservationStatus.delayed ||
                     reservation.status == ReservationStatus.seated) &&
-                (reservation.tableId == table.id ||
-                    reservation.tableNumber == table.number),
+                (
+                  reservation.tableId != null &&
+                  reservation.tableId!.isNotEmpty
+                    ? reservation.tableId == table.id
+                    : reservation.tableNumber == table.number
+                )
           )
           .toList()
         ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
@@ -837,6 +820,10 @@ class _CurrentOrderSavedOrder extends ConsumerWidget {
     final orderedBy = order.source == OrderSource.customer
         ? 'Customer'
         : 'Staff · ${order.staffName?.trim().isNotEmpty == true ? order.staffName!.trim() : 'Unknown'}';
+    final customerName = order.customerName?.trim() ?? '';
+    final orderIdentity = customerName.isEmpty
+        ? orderedBy
+        : '$orderedBy · Customer: $customerName';
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -863,7 +850,7 @@ class _CurrentOrderSavedOrder extends ConsumerWidget {
           ),
           const SizedBox(height: 3),
           Text(
-            orderedBy,
+            orderIdentity,
             style: Theme.of(
               context,
             ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
@@ -1049,114 +1036,308 @@ class _QrSessionCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
     final token = table.activeQrSessionId;
-
     final link = _customerQrLink(token);
-
     final hasActiveSession = token != null;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('QR ordering', style: Theme.of(context).textTheme.titleLarge),
-
-            const SizedBox(height: 5),
-
-            Text(
-              hasActiveSession
-                  ? 'Customer self-ordering is active for this table.'
-                  : 'Optional for customer self-ordering. Staff can add orders without QR.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+    return Padding(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  Icons.qr_code_2,
+                  color: scheme.onPrimaryContainer,
+                  size: 26,
+                ),
               ),
-            ),
-
-            const SizedBox(height: 12),
-
-            if (!hasActiveSession)
-              FilledButton.icon(
-                onPressed: staff == null || !table.serviceEnabled
-                    ? null
-                    : () async {
-                        try {
-                          await ref
-                              .read(tableQrRepositoryProvider)
-                              .startQrSession(table: table, staff: staff!);
-
-                          if (!context.mounted) return;
-
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('QR ordering session started.'),
-                            ),
-                          );
-                        } catch (e) {
-                          if (context.mounted) {
-                            await showError(context, e);
-                          }
-                        }
-                      },
-                icon: const Icon(Icons.qr_code_2),
-                label: const Text('Start QR session'),
-              )
-            else ...[
-              if (link != null)
-                Wrap(
-                  spacing: 20,
-                  runSpacing: 16,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    QrImageView(data: link, size: 170),
+                    Text(
+                      'QR ordering · Table ${table.number}',
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      hasActiveSession
+                          ? 'Customers can scan and order directly from this table.'
+                          : 'Start a session when this table is ready for customer self-ordering.',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              _QrStatusPill(active: hasActiveSession),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Divider(color: scheme.outlineVariant, height: 1),
+          const SizedBox(height: 20),
+          if (!hasActiveSession)
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.info_outline, color: scheme.primary),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'No active QR session. Staff ordering can still be used normally.',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: staff == null || !table.serviceEnabled
+                          ? null
+                          : () async {
+                              try {
+                                await ref
+                                    .read(tableQrRepositoryProvider)
+                                    .startQrSession(
+                                      table: table,
+                                      staff: staff!,
+                                    );
 
-                    SizedBox(
-                      width: 420,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Scan the QR code or copy the customer ordering link.',
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
+                                if (!context.mounted) return;
 
-                          const SizedBox(height: 14),
-
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 10,
-                            children: [
-                              FilledButton.tonalIcon(
-                                onPressed: () async {
-                                  await Clipboard.setData(
-                                    ClipboardData(text: link),
-                                  );
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Customer ordering link copied.',
-                                      ),
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'QR ordering session started.',
                                     ),
-                                  );
-                                },
-                                icon: const Icon(Icons.copy_outlined),
-                                label: const Text('Copy link'),
-                              ),
-                              _CloseQrSessionButton(token: token),
-                            ],
+                                  ),
+                                );
+                              } catch (e) {
+                                if (context.mounted) {
+                                  await showError(context, e);
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text('Start QR ordering'),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else if (link != null)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 590;
+
+                final qrPanel = Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: scheme.outlineVariant),
+                    boxShadow: [
+                      BoxShadow(
+                        color: scheme.shadow.withValues(alpha: 0.08),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: QrImageView(data: link, size: compact ? 210 : 220),
+                );
+
+                final details = Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Ready for customers',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Ask customers to scan the code with their phone camera. '
+                      'They will open the menu for Table ${table.number} and can order immediately.',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.link_outlined,
+                            size: 18,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: SelectableText(
+                              link,
+                              maxLines: 2,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: link));
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Customer ordering link copied.'),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_outlined),
+                          label: const Text('Copy ordering link'),
+                        ),
+                        _CloseQrSessionButton(token: token),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 17,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            'Closing this session immediately stops new customer orders from this QR code.',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
-                )
-              else
-                _QrConfigurationRequired(token: token),
-            ],
-          ],
-        ),
+                );
+
+                if (compact) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(child: qrPanel),
+                      const SizedBox(height: 20),
+                      details,
+                    ],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    qrPanel,
+                    const SizedBox(width: 24),
+                    Expanded(child: details),
+                  ],
+                );
+              },
+            )
+          else
+            _QrConfigurationRequired(token: token),
+        ],
+      ),
+    );
+  }
+}
+
+class _QrStatusPill extends StatelessWidget {
+  const _QrStatusPill({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final background = active
+        ? scheme.primaryContainer
+        : scheme.surfaceContainerHighest;
+    final foreground = active
+        ? scheme.onPrimaryContainer
+        : scheme.onSurfaceVariant;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            active ? Icons.check_circle_outline : Icons.pause_circle_outline,
+            size: 16,
+            color: foreground,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            active ? 'Active' : 'Inactive',
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: foreground,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1814,8 +1995,40 @@ class _CloseQrSessionButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+
     return OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: scheme.error,
+        side: BorderSide(color: scheme.error.withValues(alpha: 0.45)),
+      ),
       onPressed: () async {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Close QR session?'),
+            content: const Text(
+              'Customers will no longer be able to submit new orders using this QR code.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Keep active'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: scheme.error,
+                  foregroundColor: scheme.onError,
+                ),
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Close session'),
+              ),
+            ],
+          ),
+        );
+
+        if (confirmed != true || !context.mounted) return;
+
         try {
           await ref
               .read(tableQrRepositoryProvider)
@@ -1832,8 +2045,8 @@ class _CloseQrSessionButton extends ConsumerWidget {
           }
         }
       },
-      icon: const Icon(Icons.close),
-      label: const Text('Close QR session'),
+      icon: const Icon(Icons.power_settings_new_rounded),
+      label: const Text('End session'),
     );
   }
 }
